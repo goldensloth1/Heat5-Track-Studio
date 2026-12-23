@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.2
+
+- Fixed: the first start stopped with "Setup stopped: Traceback (most recent call last):" on PCs that already had Python installed
+  without the studio's packages. That Python is now skipped and the studio sets up its own.
+
 ## 1.0.1
 
 - Fixed: importing an Assetto Corsa track failed with "Permission denied ... unpacked-<name>.kn5" when the track came with a

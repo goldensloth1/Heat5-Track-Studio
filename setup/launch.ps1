@@ -23,10 +23,17 @@ $CHECK = "import sys; assert (3, 12) <= sys.version_info[:2] <= (3, 14); import 
 function Say([string]$s, [string]$c = "Gray") { Write-Host $s -ForegroundColor $c }
 function ReqHash { return (Get-FileHash -Algorithm SHA256 -LiteralPath $req).Hash }
 
+# Runs a program without showing its output -> its exit code. Windows PowerShell 5.1 turns a program's error text into a script-stopping
+# error when it is redirected under ErrorActionPreference Stop, so that is relaxed for the call.
+function Run-Quiet([string]$exe, [string[]]$arguments) {
+    $ErrorActionPreference = "Continue"
+    try { & $exe @arguments 2>&1 | Out-Null } catch { return 1 }
+    return $LASTEXITCODE
+}
+
 function Test-Python([string]$exe) {
     if (-not $exe -or -not (Test-Path $exe)) { return $false }
-    & $exe -c $CHECK 2>$null | Out-Null
-    return $LASTEXITCODE -eq 0
+    return (Run-Quiet $exe @("-c", $CHECK)) -eq 0
 }
 
 function Find-ReadyPython {
@@ -68,7 +75,7 @@ function Install-Python {
 
 function Install-Packages([string]$py) {
     Say "Installing the studio's packages (about 400 MB download, a few minutes, once)..." Cyan
-    & $py -m ensurepip --upgrade 2>&1 | Out-Null
+    Run-Quiet $py @("-m", "ensurepip", "--upgrade") | Out-Null       # a failure shows in the pip step below
     & $py -m pip install --disable-pip-version-check --no-warn-script-location --upgrade pip
     if ($LASTEXITCODE -ne 0) { throw "pip could not be updated (internet connection?)" }
     & $py -m pip install --disable-pip-version-check --no-warn-script-location -r $req
@@ -170,6 +177,7 @@ try {
 } catch {
     Say ""
     Say ("Setup stopped: " + $_.Exception.Message) Red
-    Say "Check the internet connection and start the studio again: it carries on where it stopped."
+    Say "Start the studio again: it carries on where it stopped. If it stops here every time, check the internet connection, or send a"
+    Say "screenshot of this window to the Discord: https://discord.gg/n9J3e5tTqw"
     Stop-WithError
 }
