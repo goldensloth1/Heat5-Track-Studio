@@ -1,0 +1,6 @@
+numpy==2.5.3
+scipy==1.18.1
+pillow==12.3.0
+UnityPy==1.25.4
+matplotlib==3.11.2
+PySide6==6.12.0

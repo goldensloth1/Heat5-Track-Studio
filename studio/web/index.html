@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Heat 5 Track Studio</title>
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+{"imports": {"three": "./vendor/three/three.module.js", "three/addons/": "./vendor/three/addons/"}}
+</script>
+</head>
+<body>
+<!-- Home: projects + Track Library -->
+<section id="home" class="screen">
+  <header class="bar">
+    <div class="brand">Heat 5 <b>Track Studio</b></div>
+    <div class="grow"></div>
+    <span id="ver" class="muted"></span>
+  </header>
+  <div class="home-body">
+    <div class="col">
+      <div class="home-laps" id="outbox"><div><b>Finished tracks go to</b><div class="muted small" id="out-dir">…</div>
+        <div class="muted small" id="out-found"></div></div>
+        <button id="out-change">Change…</button></div>
+      <div class="home-laps drop" id="dropbox"><div><b>Add a track</b><div class="muted small">Drop a track download (.zip / .7z / .rar) or a track folder
+        from NR2003 or Assetto Corsa on this window, or pick it here. Tracks already on this PC are in the Track Library.</div></div>
+        <div class="row2"><button id="imp-file" class="primary">Choose a download…</button><button id="imp-folder">Choose a folder…</button></div></div>
+      <div class="home-laps" id="tdbox"><div style="flex:1"><b>Test drive &amp; teach the AI</b>
+        <div class="muted small">Get the lap logger, drive practice laps on your built track, then let the AI learn your line and speeds.</div>
+        <div class="row2" style="margin-top:6px"><select id="td-pick" style="flex:1"></select></div>
+        <div id="td-status" class="muted small" style="margin-top:4px"></div>
+        <div class="row2" style="margin-top:6px"><button id="td-logger" class="primary" title="Saves Track Studio Lap Logger.zip in your finished-tracks folder: add it in the Heat 5 Mod Manager">1 · Download lap logger</button>
+          <button id="td-laps" title="The laps you drove on this track">2 · My laps &amp; teach the AI</button></div></div></div>
+      <h2>Projects <button id="pj-build" class="small hidden" title="Build the ticked projects one after the other">Build selected</button></h2>
+      <div id="projects" class="cards"></div>
+      <h2 style="margin-top:14px">Finished tracks <button id="bm-refresh" class="small">Refresh</button> <button id="bm-notes" class="small">How to install</button></h2>
+      <div id="builds" class="cards builds"></div>
+    </div>
+    <div class="col wide">
+      <h2>Track Library <button id="lib-refresh" class="small">Scan again</button>
+        <button id="lib-batch" class="small hidden" title="Import the ticked tracks one after the other">Import selected</button>
+        <input id="lib-filter" placeholder="Filter tracks" class="filter"></h2>
+      <div id="library" class="lib"></div>
+    </div>
+  </div>
+</section>
+
+<!-- Editor: v1's step list (rail of steps, the step's panel, the 3D view, the Selected inspector) -->
+<section id="editor" class="screen hidden">
+  <header id="topbar" class="bar">
+    <button id="b-home" class="ghost icon" title="Back to your tracks">&#9664;</button>
+    <div class="tt"><span id="p-name" class="title"></span><span id="p-sub" class="sub"></span></div>
+    <span class="sep"></span>
+    <button id="b-undo" class="icon" title="Undo (Ctrl+Z)">&#8630;</button>
+    <button id="b-redo" class="icon" title="Redo (Ctrl+Y)">&#8631;</button>
+    <span id="vp-status" class="status"></span>
+    <span class="grow"></span>
+    <button id="b-help" class="ghost" title="Mouse and keyboard controls">? Controls</button>
+    <button id="b-build" class="primary" title="Go to the Build step">Build &#9654;</button>
+  </header>
+  <div class="ed-body">
+    <nav id="rail"></nav>
+    <aside id="stepcol">
+      <div id="step"></div>
+      <div id="objpanel" class="hidden">
+        <div class="panel-h"><span class="tabs" id="l-tabs"><button data-tab="objects" class="on">Objects</button><button data-tab="assets">Assets</button><button data-tab="materials">Materials</button></span>
+          <input id="o-filter" placeholder="Find" class="filter"></div>
+        <div id="outliner" class="outliner"></div>
+        <div id="assets" class="outliner hidden"></div>
+        <div id="materials" class="outliner hidden"></div>
+      </div>
+    </aside>
+    <main class="view">
+      <div id="viewport"></div>
+      <div id="viewbar">
+        <div class="seg small" id="g-shade">
+          <button data-v="tex" class="on" title="The track as it looks in the source game">Textured</button>
+          <button data-v="surf" title="Colour every driving surface by its type (road, grass, wall...)">Surfaces</button>
+          <button data-v="phys" title="Only the parts cars can touch">Collision</button>
+        </div>
+        <button id="b-fit" class="vb" title="Show the whole track">&#10530; Whole track</button>
+        <button id="b-top" class="vb" title="Look straight down (again: back to 3D)">&#8868; Top view</button>
+        <label class="chk vb" title="Also show the parts the game never draws (far LODs, skinned meshes, objects not in game)"><input type="checkbox" id="t-notgame"> Hidden</label>
+        <span id="objtools" class="hidden">
+          <span class="seg small" id="g-mode">
+            <button data-mode="translate" class="on" title="Move (W). Or press G: the object follows the mouse, X / Y / Z lock it to that axis, type metres, Enter = done, Esc = cancel">Move</button>
+            <button data-mode="rotate" title="Rotate (E)">Rotate</button>
+            <button data-mode="scale" title="Scale (R)">Scale</button>
+          </span>
+          <button id="b-space" class="vb" title="Gizmo axes: local / world (Q)">Local</button>
+          <label class="chk vb" title="Snap: 1 m, 15 degrees, 0.1 scale"><input type="checkbox" id="t-snap"> Snap</label>
+          <button id="b-mesh" class="vb" title="Edit the selected object's vertices, edges and faces (Tab)">Edit mesh</button>
+        </span>
+        <details class="vbmore"><summary class="vb">View &#9662;</summary><div class="menu">
+          <label class="chk"><input type="checkbox" id="t-track" checked> Track lines</label>
+          <label class="chk"><input type="checkbox" id="t-wire"> Wireframe</label>
+          <label class="chk"><input type="checkbox" id="t-grid"> Grid</label>
+          <label class="chk" title="The imported original (left) beside the project now (right), one camera"><input type="checkbox" id="t-compare"> Compare with the import</label>
+          <div class="seg small" id="g-view">
+            <button data-view="persp" class="on" title="Perspective (Numpad 5)">3D</button>
+            <button data-view="top" title="Top (Numpad 7)">Top</button>
+            <button data-view="front" title="Front (Numpad 1)">Front</button>
+            <button data-view="side" title="Side (Numpad 3)">Side</button>
+          </div></div></details>
+      </div>
+      <div id="cmp" class="cmp hidden"><span>Imported original</span><i></i><span>Project now</span></div>
+      <div id="hint" class="hidden"></div>
+    </main>
+    <aside class="right" id="right">
+      <h3>Selected</h3>
+      <div id="props" class="props"></div>
+      <details class="adv hist"><summary>History</summary><div id="history" class="history"></div></details>
+    </aside>
+  </div>
+  <!-- kept for the code that still looks them up; the steps replace them -->
+  <div class="hidden"><div class="seg" id="g-edit"><button data-edit="objects" class="on">Objects</button><button data-edit="track">Track</button><button data-edit="mesh">Mesh</button></div>
+    <button id="b-settings"></button><button id="b-check"></button><button id="b-version"></button><div id="vp-help"></div></div>
+</section>
+
+<div id="modal" class="modal hidden"><div class="box"><div class="mh"><span id="m-title"></span><button id="m-close">&times;</button></div>
+  <div id="m-body" class="mb"></div></div></div>
+<div id="toast" class="toast hidden"></div>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

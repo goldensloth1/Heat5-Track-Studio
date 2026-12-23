@@ -1,0 +1,1 @@
+﻿0.187.0 from https://registry.npmjs.org/three/-/three-0.187.0.tgz (sha1 checked), MIT

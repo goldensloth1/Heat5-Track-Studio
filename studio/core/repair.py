@@ -1,0 +1,240 @@
+"""Approved repairs: a finding's fix {"op": ..., ...} -> (label, changes) for one operation in the history. Nothing here runs
+by itself: the page calls it when you click a finding's Repair button."""
+import numpy as np
+
+from .. import geometry as G
+
+
+class RepairError(ValueError):
+    pass
+
+
+def _track_tool(pr, tool, **kw):
+    from .. import server as SV
+    label, ch, _ = SV.track_tool(pr, dict(tool=tool, **kw))
+    return label, ch
+
+
+def default_event(key, info):
+    """A race for a series with none yet (v1 / the Heat 5 studio): Cup 220 mi on road courses, 250 on short tracks, 500 on
+    superspeedways, else 300; O'Reilly 60 %, Truck and ARCA 50 %; laps capped at 500 (Cup) / 300."""
+    cup = {"road": 220, "short": 250, "superspeedway": 500}.get(info.get("kind"), 300)
+    miles = cup * {"Cup": 1.0, "OReilly": 0.6, "Truck": 0.5, "ARCA": 0.5}.get(key, 0.5)
+    try:
+        length = max(float(info.get("length_mi") or 1.0), 0.1)
+    except (TypeError, ValueError):
+        length = 1.0
+    laps = min(500 if key == "Cup" else 300, max(10, round(miles / length)))
+    shown = round(miles / 25) * 25 or round(miles)
+    nm = info.get("short") or info.get("name") or "Race"
+    return {"enabled": True, "name": f"{nm} {shown}", "laps": laps,
+            "stages": [max(1, round(laps * 0.25)), max(2, round(laps * 0.5))]}
+
+
+def run(pr, fix):
+    op = (fix or {}).get("op")
+    sc, tr = pr.scene, pr.track
+    if op == "fill_stalls":
+        return _track_tool(pr, "fill_stalls", count=40)
+    if op == "measure_edges":
+        return _track_tool(pr, "measure_widths")
+    if op == "settle_line":
+        return _track_tool(pr, "drape_all")
+    if op in ("auto_grid", "seam_repair"):
+        return _track_tool(pr, op)
+    if op == "auto_gates":
+        return _track_tool(pr, "auto_gates")
+    if op == "cap_gates":
+        g = tr.get("gates") or []
+        if len(g) <= 32:
+            raise RepairError("32 gates or fewer already")
+        return f"Keep the first 32 cut gates (of {len(g)})", [{"doc": "track", "path": ["gates"], "old": g, "new": g[:32]}]
+    if op == "auto_sf":
+        L = tr.get("line") or {}
+        P = np.asarray(L.get("points") or [], np.float64)
+        if len(P) < 3:
+            raise RepairError("needs a racing line first")
+        f = P[1] - P[-1]; f[1] = 0.0; f /= max(float(np.linalg.norm(f)), 1e-9)
+        lv = np.array([f[2], 0.0, -f[0]])
+        wl = float((L.get("left") or [6.0])[0] or 6.0); wr = float((L.get("right") or [6.0])[0] or 6.0)
+        sf = {"l": [round(float(x), 3) for x in P[0] + lv * wl], "r": [round(float(x), 3) for x in P[0] - lv * wr]}
+        c = {"doc": "track", "path": ["sf"], "new": sf}
+        if tr.get("sf") is not None:
+            c["old"] = tr["sf"]
+        return "Start / finish line across the track at the first line point", [c]
+    if op == "fill_races":
+        ev = dict(tr.get("events") or {})
+        info = tr.get("info") or {}
+        for k in ("Cup", "OReilly", "Truck"):          # Heat 5: Cup, Xfinity (stored as OReilly), Truck
+            if not ev.get(k):
+                ev[k] = default_event(k, info)
+        return "Fill in a race for every series", [{"doc": "track", "path": ["events"], "old": tr.get("events") or {}, "new": ev}]
+    if op == "lay_out_stalls":
+        pit = tr.get("pit") or {}
+        lane = np.asarray(pit.get("lane") or [], np.float64)
+        if len(lane) < 4:
+            raise RepairError("needs a pit lane first")
+        sgn = 1.0 if pit.get("side") == "left" else -1.0
+        lft = G.left_of(G.tangents(lane, False))
+        two = []
+        for f in (0.35, 0.65):
+            k = int(f * (len(lane) - 1))
+            t = lane[min(k + 1, len(lane) - 1)] - lane[max(k - 1, 0)]
+            two.append({"p": [round(float(x), 3) for x in lane[k] + sgn * lft[k] * 4.5],
+                        "yaw": round(float(np.arctan2(t[0], t[2])), 6)})
+        n = max(2, min(60, int((fix or {}).get("count") or 40)))          # Heat 5: the base track's stall count (H-03)
+        full = G.fill_stalls(lane, two, count=n, side=pit.get("side"))
+        import json
+        full = json.loads(json.dumps(full, default=lambda x: x.tolist() if hasattr(x, "tolist") else float(x)))
+        return f"Lay out {n} pit stalls along the pit lane", [{"doc": "track", "path": ["pit", "stalls"], "old": pit.get("stalls"), "new": full}]
+    if op == "resample_line":
+        L = tr.get("line") or {}
+        P = np.asarray(L.get("points") or [], np.float64)
+        if len(P) < 4:
+            raise RepairError("no racing line")
+        extra = {k: L[k] for k in ("left", "right", "speed") if L.get(k) and len(L[k]) == len(P)}
+        Q, ex, total = G.resample(P, float(L.get("step") or 3.0), True, extra)
+        new = dict(L, points=np.round(Q, 3).tolist())
+        for k, v in ex.items():
+            new[k] = [round(float(x), 3) for x in v]
+        return f"Even out the racing line ({len(P)} -> {len(Q)} points)", [{"doc": "track", "path": ["line"], "old": L, "new": new}]
+    if op == "work_out_speeds":
+        L = tr.get("line") or {}
+        if "speed" not in L:
+            raise RepairError("no speeds to clear")
+        return "Clear the AI speeds (worked out again at build)", [{"doc": "track", "path": ["line", "speed"], "old": L["speed"]}]
+    if op == "remove_collision":
+        ids = [i for i in fix.get("ids") or [] if i in sc["nodes"]]
+        ch = []
+        for i in ids:                                  # tagged, so "lost its collision" (C-03) knows it was on purpose
+            n = sc["nodes"][i]
+            ch.append({"doc": "scene", "path": ["nodes", i, "collision"], "old": n["collision"], "new": None})
+            ch.append({"doc": "scene", "path": ["nodes", i, "tags"], "old": n.get("tags"),
+                       "new": dict(n.get("tags") or {}, collision_removed=n["collision"])})
+        return f"Take collision off {len(ids)} object(s)", ch
+    if op == "restore_collision":
+        src = (pr.source_doc("scene") or {}).get("nodes") or {}
+        ids = [i for i in fix.get("ids") or [] if i in sc["nodes"] and (src.get(i) or {}).get("collision")]
+        ch = []
+        for i in ids:
+            n = sc["nodes"][i]
+            ch.append({"doc": "scene", "path": ["nodes", i, "collision"], "old": n["collision"], "new": src[i]["collision"]})
+            if "collision_removed" in (n.get("tags") or {}):
+                ch.append({"doc": "scene", "path": ["nodes", i, "tags"], "old": n["tags"],
+                           "new": {k: v for k, v in n["tags"].items() if k != "collision_removed"}})
+        return f"Give {len(ids)} object(s) their collision back", ch
+    if op == "delete_objects":
+        ids = [i for i in fix.get("ids") or [] if i in sc["nodes"]]
+        return (f"Delete {len(ids)} far-away object(s)",
+                [{"doc": "scene", "path": ["nodes", i, "deleted"], "old": sc["nodes"][i].get("deleted", False), "new": True} for i in ids])
+    if op == "restore_material":
+        mid = fix.get("mid")
+        src = ((pr.source_doc("scene") or {}).get("materials") or {}).get(mid)
+        if src is None:
+            raise RepairError("that material is not in the import")
+        c = {"doc": "scene", "path": ["materials", mid], "new": src}
+        if mid in sc["materials"]:
+            c["old"] = sc["materials"][mid]
+        return f"Restore material {src.get('name')}", [c]
+    if op == "remove_unused_materials":
+        from . import materials as MT
+        return MT.remove_unused(pr)
+    # ---- port lessons (core/portrules.py, P-xx)
+    if op == "set_events":
+        # {series: {field: value}} into track.events (race times, dates): one change per field
+        evs = tr.get("events") or {}
+        ch = []
+        for key, vals in (fix.get("values") or {}).items():
+            if key not in evs:
+                continue
+            for k, v in vals.items():
+                c = {"doc": "track", "path": ["events", key, k], "new": v}
+                if k in evs[key]:
+                    c["old"] = evs[key][k]
+                ch.append(c)
+        return fix.get("label") or "Race times", ch
+    if op == "set_settings":
+        se = pr.settings
+        ch = []
+        for k, v in (fix.get("values") or {}).items():
+            path = k.split(".")
+            cur = se
+            for p in path[:-1]:
+                cur = (cur or {}).get(p) if isinstance(cur, dict) else None
+            old = cur.get(path[-1]) if isinstance(cur, dict) else None
+            if len(path) > 1 and not isinstance(se.get(path[0]), dict):
+                ch.append({"doc": "settings", "path": [path[0]], **({"old": se[path[0]]} if path[0] in se else {}), "new": {}})
+            c = {"doc": "settings", "path": path}
+            if isinstance(cur, dict) and path[-1] in cur:
+                c["old"] = old
+            if v is not None:
+                c["new"] = v
+            elif "old" not in c:
+                continue
+            ch.append(c)
+        if not ch:
+            raise RepairError("nothing to change")
+        return fix.get("label") or "Change settings", ch
+    if op == "remove_settings":
+        se = pr.settings
+        ch = [{"doc": "settings", "path": [k], "old": se[k]} for k in fix.get("keys") or [] if k in se]
+        if not ch:
+            raise RepairError("already off")
+        return fix.get("label") or "Remove settings", ch
+    if op == "drop_gates":
+        g = tr.get("gates") or []
+        drop = set(int(i) for i in fix.get("idx") or [])
+        new = [x for i, x in enumerate(g) if i not in drop]
+        if len(new) == len(g):
+            raise RepairError("those gates are gone already")
+        return f"Remove {len(g) - len(new)} cut gate(s) on the track / pit lane", [{"doc": "track", "path": ["gates"], "old": g, "new": new}]
+    if op == "hide_objects":
+        ids = [i for i in fix.get("ids") or [] if i in sc["nodes"] and sc["nodes"][i].get("in_game")]
+        if not ids:
+            raise RepairError("already left out")
+        return f"Leave {len(ids)} object(s) out of the game", \
+            [{"doc": "scene", "path": ["nodes", i, "in_game"], "old": True, "new": False} for i in ids]
+    if op == "delete_faces":
+        from . import meshedit as ME
+        ch, n_all = [], 0
+        for nid, faces in (fix.get("faces") or {}).items():
+            n = sc["nodes"].get(nid)
+            if not n or not n.get("mesh"):
+                continue
+            _, pos, tri, a = ME._load(pr, nid)
+            keep = np.ones(len(tri), bool)
+            keep[[f for f in faces if 0 <= f < len(tri)]] = False
+            if keep.all():
+                continue
+            if not keep.any():                   # the whole object: its collision off instead
+                ch.append({"doc": "scene", "path": ["nodes", nid, "collision"], "old": n["collision"], "new": None})
+                ch.append({"doc": "scene", "path": ["nodes", nid, "tags"], "old": n.get("tags"),
+                           "new": dict(n.get("tags") or {}, collision_removed=n["collision"])})
+            else:
+                _, c1, _ = ME._put(pr, n, pos, tri[keep], a, "")
+                ch += c1
+            n_all += int((~keep).sum())
+        if not ch:
+            raise RepairError("nothing left to take out")
+        return fix.get("label") or f"Take {n_all} triangle(s) out", ch
+    if op == "apron_objects":
+        surf = tr.get("surfaces") or {}
+        ch, new_surf = [], dict(surf)
+        for nid in fix.get("ids") or []:
+            n = sc["nodes"].get(nid)
+            if not n or not n.get("collision"):
+                continue
+            key = n["collision"]
+            s0 = surf.get(key) or {}
+            ak = next((k for k, v in new_surf.items() if v.get("zone") == "APRON" and v.get("material") == s0.get("material")
+                       and not v.get("wall")), None)
+            if ak is None:
+                ak = f"{key}_APRON"
+                new_surf[ak] = dict(s0, zone="APRON", label=f"{s0.get('label') or key} (run-off)")
+            ch.append({"doc": "scene", "path": ["nodes", nid, "collision"], "old": key, "new": ak})
+        if new_surf != surf:
+            ch.insert(0, {"doc": "track", "path": ["surfaces"], "old": surf, "new": new_surf})
+        if not ch:
+            raise RepairError("nothing to change")
+        return f"Make {len(fix.get('ids') or [])} far-away surface object(s) apron", ch
+    raise RepairError(f"no automatic repair for {op!r}")

@@ -1,0 +1,12 @@
+# your own work and the studio's set-up (never in the repo)
+projects/
+old_projects/
+work/
+runtime/
+dist/
+no_update.txt
+# Python / caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.log

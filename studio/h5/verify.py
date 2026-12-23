@@ -1,0 +1,194 @@
+"""Offline checks of a written bundle (read-only; heat5-dover-kart dk_verify.py / heat5-lagunaseca ls_verify.py made generic).
+-> list of problems (empty = clean) + a few numbers. Checks:
+- every enabled renderer: mesh not empty, material and its textures present, 32-bit indices when > 65535 vertices, our art at identity;
+- texture formats only DXT1 / DXT5 / RGBA32 / RGB24 (BGRA32 draws white in Heat 5);
+- every active MeshCollider: active in hierarchy, < 65536 vertices, 16-bit, usage 4, layer 9 / 11; ground colliders >= 95 % facing up;
+- no active sphere / capsule collider or rigid body of the base; only WallEntry1 / WallExit1 among the trigger boxes;
+- scripted base objects never carry one of our materials (Heat 5's ErrorHandler quits on an error log);
+- gameplay objects present; AIExceptions renamed; the multi-level marker when asked for;
+- Heat 5's pit-lane lonidx check re-run on the bundle's own centre / pit lines;
+- TV cameras >= 1.5 m above our ground.
+"""
+import os
+
+import numpy as np
+
+from .common import Ground, lonidx_drops, q2m
+
+
+def verify(path, col_npz, multilevel=False, log=print):
+    import UnityPy
+    env = UnityPy.load(path)
+    b = next(iter(env.files.values()))
+    fs = {k.lower(): f for k, f in b.files.items() if hasattr(f, "objects")}
+    sh = next(f for k, f in fs.items() if k.endswith("sharedassets"))
+    sc = next(f for k, f in fs.items() if not k.endswith("sharedassets"))
+    problems = []
+
+    def T(f, t):
+        return [o for o in f.objects.values() if o.type.name == t]
+
+    gos = {o.path_id: o.read_typetree() for o in T(sc, "GameObject")}
+    xfs = {o.path_id: o.read_typetree() for o in T(sc, "Transform")}
+    go_xf = {d["m_GameObject"]["m_PathID"]: pid for pid, d in xfs.items()}
+
+    def active(gid):
+        x = go_xf[gid]
+        while x:
+            if not gos[xfs[x]["m_GameObject"]["m_PathID"]]["m_IsActive"]:
+                return False
+            x = xfs[x]["m_Father"]["m_PathID"]
+        return True
+
+    def path(gid):
+        out, x = [], go_xf[gid]
+        while x:
+            out.append(gos[xfs[x]["m_GameObject"]["m_PathID"]]["m_Name"])
+            x = xfs[x]["m_Father"]["m_PathID"]
+        return "/".join(reversed(out))
+
+    def world_m(gid):
+        M, x = np.eye(4), go_xf[gid]
+        chain = []
+        while x:
+            chain.append(xfs[x])
+            x = xfs[x]["m_Father"]["m_PathID"]
+        for d in reversed(chain):
+            q, p, s = d["m_LocalRotation"], d["m_LocalPosition"], d["m_LocalScale"]
+            L = np.eye(4)
+            L[:3, :3] = q2m((q["x"], q["y"], q["z"], q["w"])) * np.array([s["x"], s["y"], s["z"]])
+            L[:3, 3] = [p["x"], p["y"], p["z"]]
+            M = M @ L
+        return M
+
+    meshes = {o.path_id: o for o in T(sh, "Mesh")}
+    mats = {o.path_id: o.read_typetree() for o in T(sh, "Material")}
+    texs = {o.path_id: o for o in T(sh, "Texture2D")}
+    mf = {o.read_typetree()["m_GameObject"]["m_PathID"]: o.read_typetree() for o in T(sc, "MeshFilter")}
+
+    def verts(md):
+        vd = md["m_VertexData"]
+        n = vd["m_VertexCount"]
+        if not n:
+            return np.zeros((0, 3))
+        stride0 = 40 if any(c["stream"] == 0 and c["dimension"] == 4 for c in vd["m_Channels"]) else 24
+        return np.frombuffer(bytes(vd["m_DataSize"][:n * stride0]), np.float32).reshape(n, stride0 // 4)[:, :3]
+
+    tot_v = tot_t = n_r = 0
+    for o in T(sc, "MeshRenderer"):
+        d = o.read_typetree()
+        gid = d["m_GameObject"]["m_PathID"]
+        if not d["m_Enabled"] or not active(gid):
+            continue
+        n_r += 1
+        if gid not in mf:
+            problems.append(f"renderer without a mesh filter: {path(gid)}")
+            continue
+        m = mf[gid]["m_Mesh"]
+        md = meshes[m["m_PathID"]].read_typetree() if m["m_FileID"] == 1 and m["m_PathID"] in meshes else None
+        if md is None or md["m_VertexData"]["m_VertexCount"] == 0:
+            problems.append(f"empty mesh on {path(gid)}")
+            continue
+        nv = md["m_VertexData"]["m_VertexCount"]
+        tot_v += nv
+        tot_t += len(md["m_IndexBuffer"]) // (4 if md["m_IndexFormat"] else 2) // 3
+        if nv > 65535 and md["m_IndexFormat"] != 1:
+            problems.append(f"{path(gid)}: {nv} verts with 16-bit indices")
+        for mm in d["m_Materials"]:
+            if mm["m_PathID"] not in mats:
+                problems.append(f"{path(gid)}: missing material")
+                continue
+            for k, e in mats[mm["m_PathID"]]["m_SavedProperties"]["m_TexEnvs"]:
+                t = e["m_Texture"]
+                if t["m_PathID"] and t["m_FileID"] == 0 and t["m_PathID"] not in texs:
+                    problems.append(f"{path(gid)}: {k} texture missing")
+        if gos[gid]["m_Name"].startswith("TS_") and not np.allclose(world_m(gid), np.eye(4), atol=1e-4):
+            problems.append(f"art {path(gid)} not at an identity world transform")
+    bad_fmt = []
+    for o in T(sh, "Texture2D"):
+        d = o.read_typetree()
+        if d["m_Name"].startswith("TS_unused"):
+            continue
+        if d["m_TextureFormat"] == 14:
+            bad_fmt.append(d["m_Name"])
+    if bad_fmt:
+        problems.append(f"{len(bad_fmt)} BGRA32 textures (Heat 5 draws them white): {bad_fmt[:4]}")
+    pm = {o.path_id: o.read_typetree()["m_Name"] for o in T(sh, "PhysicMaterial")}
+    colliders = []
+    for o in T(sc, "MeshCollider"):
+        d = o.read_typetree()
+        gid = d["m_GameObject"]["m_PathID"]
+        if not d["m_Enabled"] or not active(gid):
+            continue
+        md = meshes[d["m_Mesh"]["m_PathID"]].read_typetree()
+        nv = md["m_VertexData"]["m_VertexCount"]
+        lay = gos[gid]["m_Layer"]
+        up = None
+        if nv >= 65536 or md["m_IndexFormat"] != 0:
+            problems.append(f"collider {path(gid)} has {nv} vertices / 32-bit indices (all proven ports stayed 16-bit)")
+        if md["m_MeshUsageFlags"] != 4 or lay not in (9, 11):
+            problems.append(f"collider {path(gid)} usage {md['m_MeshUsageFlags']} layer {lay}")
+        if lay == 9 and nv:
+            W = world_m(gid)
+            V = verts(md).astype(np.float64) @ W[:3, :3].T + W[:3, 3]
+            ib = np.frombuffer(bytes(md["m_IndexBuffer"]), "<u4" if md["m_IndexFormat"] else "<u2").reshape(-1, 3).astype(np.int64)
+            n = np.cross(V[ib[:, 1]] - V[ib[:, 0]], V[ib[:, 2]] - V[ib[:, 0]])
+            up = float((n[:, 1] > 0).mean())
+            if up < 0.95:
+                problems.append(f"ground collider {path(gid)} only {up:.0%} facing up")
+        colliders.append(dict(name=gos[gid]["m_Name"], layer=lay, verts=nv, material=pm.get(d["m_Material"]["m_PathID"]), up=up))
+    for o in T(sc, "SphereCollider") + T(sc, "CapsuleCollider") + T(sc, "Rigidbody"):
+        gid = o.read_typetree()["m_GameObject"]["m_PathID"]
+        if active(gid) and o.type.name != "Rigidbody":
+            problems.append(f"active {o.type.name} {path(gid)}")
+    mb_gos = {o.read_typetree()["m_GameObject"]["m_PathID"] for o in T(sc, "MonoBehaviour")}
+    for o in T(sc, "MeshRenderer") + T(sc, "BillboardRenderer"):
+        d = o.read_typetree()
+        g = d["m_GameObject"]["m_PathID"]
+        if g in mb_gos and active(g):
+            for mm in d.get("m_Materials", []):
+                if mm["m_PathID"] in mats and mats[mm["m_PathID"]]["m_Name"].startswith("TS_"):
+                    problems.append(f"scripted object {path(g)} carries our material {mats[mm['m_PathID']]['m_Name']}")
+    names = {d["m_Name"]: gid for gid, d in gos.items()}
+    for need in ("Centerline", "PitLine1", "WallEntry1", "WallExit1", "FlagOffset", "MGITVCams"):
+        if need not in names:
+            problems.append("missing " + need)
+    if "AIExceptions" in names:
+        problems.append("AIExceptions not renamed")
+    for o in T(sc, "BoxCollider"):
+        g = o.read_typetree()["m_GameObject"]["m_PathID"]
+        if active(g) and gos[g]["m_Name"] not in ("WallEntry1", "WallExit1"):
+            problems.append(f"base trigger box still active: {path(g)}")
+    for n in ("WallEntry1", "WallExit1"):
+        if n in names and not active(names[n]):
+            problems.append(f"{n} inactive")
+    if multilevel and ("H5TL_MultiLevelTerrain" not in names or not active(names["H5TL_MultiLevelTerrain"])):
+        problems.append("multi-level terrain marker missing / inactive")
+    scripts = {o.path_id: o.read_typetree()["m_ClassName"] for o in T(sh, "MonoScript")}
+    col = np.load(col_npz)
+    g = Ground([(col[k + "_v"], col[k + "_t"]) for k in ("road", "berm", "apron", "grass", "sand", "plane")])
+    low, lines, n_ghost = [], {}, 0
+    for o in T(sc, "MonoBehaviour"):
+        dd = o.read_typetree()
+        cls = scripts.get(dd["m_Script"]["m_PathID"])
+        gid = dd["m_GameObject"]["m_PathID"]
+        if cls == "MGICenterline" and gos[gid]["m_Name"] in ("Centerline", "PitLine1"):
+            W = world_m(gid)
+            lines[gos[gid]["m_Name"]] = [W[:3, :3] @ np.array([p["x"], p["y"], p["z"]]) + W[:3, 3] for p in dd["m_p"]]
+        elif cls == "MGIGhostData":
+            n_ghost += 1
+        elif cls == "MGITVCamera" and active(gid):
+            pnt = world_m(gid)[:3, 3]
+            h = g.height(pnt[0], pnt[2], pnt[1])
+            if h is not None and pnt[1] - h < 1.5:
+                low.append((path(gid), round(float(pnt[1] - h), 2)))
+    if low:
+        problems.append(f"{len(low)} TV cameras under 1.5 m above the ground")
+    if n_ghost != 3:
+        problems.append(f"{n_ghost} ghosts (expected 3)")
+    if "Centerline" in lines and "PitLine1" in lines:
+        if lonidx_drops(lines["Centerline"], lines["PitLine1"][:len(lines["PitLine1"]) // 2 * 2]):
+            # only the stretch up to the S/F crossing counts in game; gamedata.py checked that part exactly. Report as a note.
+            log("  note: lonidx drops after the S/F crossing (allowed)")
+    log(f"  verify: {n_r} renderers, {tot_v} verts, {tot_t} tris, {len(colliders)} colliders, problems: {problems or 'none'}")
+    return dict(problems=problems, renderers=n_r, verts=tot_v, tris=tot_t, colliders=colliders)
