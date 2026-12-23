@@ -249,11 +249,13 @@ def game_nodes(pairs):
     return (m[:-1] + m[1:]) / 2
 
 
-def game_drops(center, pit):
+def game_drops(center, pit, sf=None):
     """[(metres along the pit lane, centre node from, to)] where Heat 5 finds the pit lane running backwards along the lap, counted on the
     nodes it makes and keeps itself: pit nodes at least 3 m apart, centre nodes thinned to where the line bends 1 degree or 24 m passed.
     Our own pairs can sit just under its limit of 5 centre nodes where its nodes are over it (Bowman Gray: 'pitlane lonidx seems to go in
-    reverse' at race load, no drop on our pairs). The count starting again at the S/F line is not one of them."""
+    reverse' at race load, no drop on our pairs). The count starting again at the S/F line is not one of them: with the line `sf` (its
+    two ends) crossing the lane, the lane is counted on either side of it (Rocky Mountain Raceways: 7 nodes back beside the stalls,
+    120 m from the track, 4 of our pairs)."""
     C, P = game_nodes(center), game_nodes(pit)
     if len(C) < 8 or len(P) < 2:
         return []
@@ -268,10 +270,22 @@ def game_drops(center, pit):
             at.append(i)
     s = np.r_[0, np.cumsum(np.hypot(*np.diff(P[:, [0, 2]], axis=0).T))]
     out = {}
+    cut = seg_cross(P[at], *sf) if sf is not None else None
     for Cn in (C, C[keep]):
-        for k, a, b in lonidx_drops(np.repeat(Cn, 2, 0), np.repeat(P[at], 2, 0)):
-            if a - b < len(Cn) // 2:
-                out.setdefault(int(s[at[k]]), (int(s[at[k]]), a, b))
+        if cut is None:
+            parts = [(0, len(at))]
+        else:
+            late = lonidx(np.repeat(Cn, 2, 0), np.repeat(P[at], 2, 0))[0] // 65535 > len(Cn) // 2
+            i = cut + 1
+            while i < len(at) and late[i]:          # nodes at the line still numbered from the end of the lap: wrap_window's matter
+                i += 1
+            parts = [(0, cut), (i, len(at))]
+        for i, j in parts:
+            if j - i < 2:
+                continue
+            for k, a, b in lonidx_drops(np.repeat(Cn, 2, 0), np.repeat(P[at[i:j]], 2, 0)):
+                if a - b < len(Cn) // (2 if cut is None else 3):
+                    out.setdefault(int(s[at[i + k]]), (int(s[at[i + k]]), a, b))
     return [out[k] for k in sorted(out)]
 
 

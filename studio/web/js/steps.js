@@ -408,7 +408,7 @@ function tabAI(b) {
   race.appendChild(slider('AI grip', A.grip, 0.85, 1.3, 0.01, (v) => v === 1 ? 'normal' : pct(v), (v) => setAI({ grip: v }),
     'Extra grip only the AI gets: lets them hold their speed through corners.'));
   race.appendChild(h('<p class="muted small" style="margin:6px 0 0">These two are applied in the game by <b>H5TrackStudio.TrackAI.dll</b>, which the build puts in the mod only when you change one of them (H5 Core starts it). Other tracks are not touched.</p>'));
-  b.appendChild(race);
+  b.appendChild(onDirt() ? h('<p class="muted small">Passing and AI grip can\'t be set for the Dirt series.</p>') : race);
   if (!St.ai) C.get(`/api/p/${S.pid}/ai`).then((r) => { St.ai = r; if (St.tab === 'ai') drawStep(); }).catch(() => {});
   const m = more('Edit the line by hand');
   m.appendChild(slider('Reach when dragging', S.vp.te.brush.line, 0, 150, 5, (v) => `${v} m`, (v) => { S.vp.te.brush.line = v; }));
@@ -467,7 +467,18 @@ function tabStart(b) {
 }
 
 // ------------------------------------------------------------------------------------------------ 9 Track details
+// races on dirt? the user's choice, else what the import found (the same rule as studio/h5/dirt.py)
+function onDirt() {
+  const own = (C.S.docs.settings || {}).h5_surface;
+  return own === 'dirt' || own === 'asphalt' ? own === 'dirt' : (C.S.docs.track.info || {}).surface === 'dirt';
+}
+const seriesHere = () => (onDirt() ? [['Dirt', 'Dirt Series']] : SERIES);
 function defaultEvent(key, I) {
+  if (key === 'Dirt') {
+    const mi = Math.max(+I.length_mi || 0.5, 0.1);
+    const laps = mi < 0.65 ? 100 : mi < 0.85 ? 80 : Math.min(80, Math.max(10, Math.round(55 / mi)));
+    return { enabled: true, name: `${I.short || I.name} ${laps}`, laps, stages: [Math.max(1, Math.round(laps * 0.3)), Math.max(2, Math.round(laps * 0.6))] };
+  }
   const cup = { road: 220, short: 250, superspeedway: 500 }[I.kind] || 300;
   const miles = cup * ({ Cup: 1, OReilly: 0.6, Truck: 0.5 }[key] || 0.5);
   const laps = Math.min(key === 'Cup' ? 500 : 300, Math.max(10, Math.round(miles / Math.max(+I.length_mi || 1, 0.1))));
@@ -476,7 +487,7 @@ function defaultEvent(key, I) {
 }
 function tabInfo(b) {
   const t = C.S.docs.track, I = t.info || {};
-  panel(b, 'info', 'Track details', 'Where the track is, what kind it is, and the race each series runs here. The track gets a race in the Cup, Xfinity and Truck careers the first time the game starts with it. Its name and pictures are the next step.');
+  panel(b, 'info', 'Track details', 'Where the track is, what kind it is, and the race each series runs here. The track gets a race in the career of every series below the first time the game starts with it. Its name and pictures are the next step.');
   for (const f of infos('info')) b.appendChild(issueEl(f));
   const g = h('<div class="grid2"></div>');
   g.appendChild(field('City', I.city, (v) => setInfo('city', v)));
@@ -485,18 +496,24 @@ function tabInfo(b) {
   g.appendChild(field('Kind of track', I.kind, (v) => setInfo('kind', v), { options: [['road', 'Road course'], ['oval', 'Oval (1-2 mi)'], ['short', 'Short track (under 1 mi)'], ['superspeedway', 'Superspeedway']] }));
   g.appendChild(field('Length (mi)', I.length_mi, (v) => setInfo('length_mi', v), { type: 'number', step: 0.001 }));
   g.appendChild(field('Turns', I.num_turns, (v) => setInfo('num_turns', v), { type: 'number' }));
-  b.appendChild(g);
   const se = C.S.docs.settings || {};
-  b.appendChild(h('<h4>Car setups and gearing</h4>'));
-  b.appendChild(h('<p class="muted small">Cars start from the base track\'s own setups (the same kind of track), and the build gears them for this track: top gear runs out at the end of the longest straight. Leave the box empty for that, or put in your own final-drive multiplier (above 1 = shorter gears, below 1 = taller).</p>'));
-  b.appendChild(field('Final drive × (empty = automatic)', se.gear_scale ?? '', (v) => setSettings({ gear_scale: v ? Math.min(1.5, Math.max(0.6, v)) : '' }), { type: 'number', step: 0.01 }));
+  const found = I.surface || (C.S.docs.track.info ? 'asphalt' : '');
+  g.appendChild(field('Racing surface', se.h5_surface || '', async (v) => { await setSettings({ h5_surface: v }); drawStep(); },
+    { options: [['', `As imported (${found})`], ['asphalt', 'Asphalt'], ['dirt', 'Dirt']] }));
+  b.appendChild(g);
+  if (onDirt()) b.appendChild(h('<p class="muted small">A dirt track races in Heat 5\'s Dirt series, with its dirt cars and dirt physics, like Bristol Dirt: at most 24 cars, no pit stops. It is not listed in the Cup and Xfinity series; a track of about Eldora\'s size gets the Trucks as well.</p>'));
+  const gears = !onDirt();                   // the Dirt series brings its own setups
+  if (gears) b.appendChild(h('<h4>Car setups and gearing</h4>'));
+  if (gears) b.appendChild(h('<p class="muted small">Cars start from the base track\'s own setups (the same kind of track), and the build gears them for this track: top gear runs out at the end of the longest straight. Leave the box empty for that, or put in your own final-drive multiplier (above 1 = shorter gears, below 1 = taller).</p>'));
+  if (gears) b.appendChild(field('Final drive × (empty = automatic)', se.gear_scale ?? '', (v) => setSettings({ gear_scale: v ? Math.min(1.5, Math.max(0.6, v)) : '' }), { type: 'number', step: 0.01 }));
   b.appendChild(h('<h4>Races</h4>'));
   const ev = t.events || {};
-  if (!SERIES.some(([k]) => ev[k])) {
-    b.appendChild(row(btn('Fill in a race for every series', () => setEvents(Object.fromEntries(SERIES.map(([k]) => [k, defaultEvent(k, I)]))), 'primary')));
+  const list = seriesHere();
+  if (!list.some(([k]) => ev[k])) {
+    b.appendChild(row(btn('Fill in a race for every series', () => setEvents(Object.assign({}, ev, Object.fromEntries(list.map(([k]) => [k, defaultEvent(k, I)])))), 'primary')));
   } else {
     b.appendChild(h('<p class="muted small">Stage 1 / Stage 2 = the lap each stage ends on (blank for no stages).</p>'));
-    for (const [key, lab] of SERIES) {
+    for (const [key, lab] of list) {
       const e = ev[key];
       const put = (patch) => setEvents(Object.assign({}, ev, { [key]: Object.assign({}, e || defaultEvent(key, I), patch) }));
       const box = h(`<div class="gate-card"><label class="chk"><input type="checkbox" ${e && e.enabled !== false ? 'checked' : ''}> <b>${esc(lab)}</b></label></div>`);
@@ -571,7 +588,7 @@ async function runBuild(full = false) {
 function tabBuild(b) {
   const S = C.S, s = S.docs.settings || {};
   panel(b, 'build', 'Build the track', 'Makes an H5 Core mod zip: add it in the Heat 5 Mod Manager (Mods Folder… > Add zip). '
-    + 'The track gets its own place in the game and a race in the Cup, Xfinity and Truck careers: no stock track is replaced.');
+    + 'The track gets its own place in the game and a race in ' + (onDirt() ? 'the Dirt series' : 'the Cup, Xfinity and Truck careers') + ': no stock track is replaced.');
   // the one setting
   const P = St.paths;
   const ob = h(`<div class="box"><div class="bh"><b>Finished tracks go to</b></div><div class="muted small" style="word-break:break-all">${esc(P ? P.output_dir : '…')}</div></div>`);
@@ -700,7 +717,7 @@ const artUrl = (p) => p ? `/api/p/${C.S.pid}/art/${encodeURIComponent(p.split(/[
 const PICS = [
   // key, label, what the game uses it for, size the build makes, logo (fitted, see-through) or picture (cropped to fill)
   ['track', 'Track logo', 'Track select and race menus', 'logo.png', '1024 × 256-ish, PNG with a see-through background', true],
-  ['event', 'Race (event) logo', 'The race in the Cup, Xfinity and Truck careers', 'event_logo.png', 'PNG with a see-through background', true],
+  ['event', 'Race (event) logo', 'The race in every series the track is in', 'event_logo.png', 'PNG with a see-through background', true],
   ['menu', 'Menu picture', 'Track select screen', 'track_image.png', '1600 × 776 (cropped to fill)', false],
   ['loading', 'Loading screen', 'While the track loads (the menu picture when left empty)', 'loading.png', '1920 × 934 (cropped to fill)', false],
 ];

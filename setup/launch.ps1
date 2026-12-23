@@ -52,6 +52,14 @@ function Find-ReadyPython {
     return $null
 }
 
+# Windows stops at 259 characters for a file's full path unless long paths are switched on. The deepest file of the packages (PySide6)
+# lies 185 characters below the studio's folder, so the folder's own path may have 74 (inside Steam's game folder it is longer).
+$MAXROOT = 74
+function Test-LongPaths {
+    try { return (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem" -ErrorAction Stop).LongPathsEnabled -eq 1 } catch { return $false }
+}
+function Test-FolderTooLong([string]$folder) { return ($folder.TrimEnd("\").Length -gt $MAXROOT) -and -not (Test-LongPaths) }
+
 function Install-Python {
     Say "Getting Python $PYVER (about 15 MB, once)..." Cyan
     New-Item -ItemType Directory -Force -Path $rt | Out-Null
@@ -154,6 +162,14 @@ Get-ChildItem -LiteralPath $root -Filter "*.old" -File -ErrorAction SilentlyCont
 try {
     Update-Studio
     $py = Find-ReadyPython
+    if (-not $py -and (Test-FolderTooLong $root)) {
+        Say "Heat 5 Track Studio can't be set up in this folder: its path is too long for Windows." Red
+        Say "  $root"
+        Say "Move the whole 'Heat 5 Track Studio' folder somewhere short, for example C:\H5Studio, and start it there." Yellow
+        Say "It doesn't need to be in the game's folder: it finds the game by itself, and finished tracks are zip files you add with"
+        Say "the Mod Manager. Nothing was downloaded or changed."
+        Stop-WithError
+    }
     if (-not $py) {
         Say "Heat 5 Track Studio - first start: setting up (only this once)" Yellow
         Say "Everything goes into $rt; nothing else on this PC is changed."

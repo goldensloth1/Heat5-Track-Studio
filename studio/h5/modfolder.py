@@ -183,16 +183,19 @@ def build(pr, sab, ui_dir, version, base_name, out_dir, project_id=None, log=pri
     manifest = {"made_by": MARK, "name": name, "track_id": tid, "bundle": kv["bundle"], "version": version, "built": built,
                 "base": base_name, "project": project_id, "source": srcname, "ai_plugin": bool(ai_lines), "files": dict(sorted(files.items()))}
     title = f"{name} for NASCAR Heat 5 (H5 Core mod, version {version}, built {built})"
+    races = "the Cup, Xfinity and Truck careers"
+    if kv.get("series", "").startswith("Dirt"):
+        races = "the Dirt series" + (" and the Truck series" if "Truck17" in kv["series"] else "") + " (Heat 5's dirt cars and dirt physics)"
     readme = f"""{title}
 {'=' * len(title)}
 Adds {name} ({kv.get('location') or 'own location'}, {kv.get('length', '?')} mi) as its own track. No stock track is replaced.
 
 INSTALL      needs H5 Core. Heat 5 Mod Manager: Mods Folder... > Add zip (this zip), then start the game:
-             H5 Core puts the track in, and the track gets a race in the Cup, Xfinity and Truck careers.
+             H5 Core puts the track in, and the track gets a race in {races}.
 CAREER       it takes a free race in the regulation seasons by itself. To choose the race (or when a season is full):
              Mod Manager > Career Tracks..., pick the season, choose this track for a race, Save, start a new season.
              It is in Championship's track list and Race Now too.
-H5 CORE      {'this track sets its gearing' + (' and field size' if 'max_cars' in kv else '') + ' in slot.txt: use an up-to-date H5 Core (H5TL.Plugins 1.3.10 or newer).' if any(k.startswith('rear_end') or k == 'max_cars' for k in kv) else 'any version with the Mods folder.'}
+H5 CORE      {'this track sets its ' + ' and '.join(x for x, on in (('gearing', any(k.startswith('rear_end') for k in kv)), ('field size', 'max_cars' in kv)) if on) + ' in slot.txt: use an up-to-date H5 Core (H5TL.Plugins 1.3.10 or newer).' if any(k.startswith('rear_end') or k == 'max_cars' for k in kv) else 'any version with the Mods folder.'}
 SWITCH OFF   untick it in the Mod Manager's Mods Folder window (H5 Core takes the track out at the next start).
 UNINSTALL    delete its folder from <NASCAR Heat 5>\\Mods.
 

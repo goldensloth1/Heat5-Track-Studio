@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.0.8
+
+About 130 more NR2003 and Assetto Corsa tracks put through the studio, and the ones that built raced three times each in an offline simulator.
+Build a track again to get the racing fixes, import it again for the import fixes.
+
+- **New: dirt tracks.** A track whose racing line runs on dirt goes into Heat 5's own Dirt series, with its dirt cars, dirt physics and AI, up
+  to 24 cars (32 in truck races) and no pit stops. It is recognised at import; "Racing surface" in Track details changes it. The AI's lap times come
+  from Heat 5's own dirt tracks, its cars' settings from the one closest in lap time and banking. Raced in the offline simulator only: how the car feels in the game is not tested yet.
+- **Fixed: a crash when the race loads** on short tracks whose pit road lies far from the track ("pitlane lonidx seems to go in reverse":
+  Rocky Mountain Raceways, Monadnock). The studio now counts such a pit road exactly as the game does; it finds a layout that
+  works, or says what is wrong instead of building a track that crashes.
+- **Ovals: far fewer cars off the road.** The AI's lanes are no wider than on Heat 5's own ovals and are led in gently where the road
+  narrows or an outside wall begins (Altamont, Chicago Motor Speedway).
+- **Fixed: cars stopping dead on an open straight** on Assetto Corsa tracks whose road is laid in thick slabs (Estoril).
+- **Fixed: cars stopped by grass.** Modelled grass that a track's physics marks as solid is left out of the walls (Estoril: 78,000 strips,
+  some at the inside of a corner).
+- Fixed: walls with very many small pieces were split into more parts than the base track has room for, and the build stopped.
+- Where a track crosses over itself, the upper racing line keeps its height over the opening in the bridge.
+- Assetto Corsa: a track whose whole road carries a kerb effect is read as road (Le Mans).
+- NR2003: more track files can be read (Williams Grove, Road Atlanta, La Crosse, Thunder Road, Mid-Ohio 2019), and a narrow strip of
+  asphalt between painted run-off no longer stops the build (COTA 2021).
+- **First start: a folder path that is too long for Windows** (for example inside Steam's game folder) is now said right away, with what
+  to do, instead of the set-up failing halfway.
+- A track that crosses its own pit road (Chicago street course) is refused with a plain message: Heat 5 can't have one.
+- Known limits: a track that crosses over itself (Suzuka) can still jam at the crossover, since Heat 5 has one ground level, and very tight
+  street circuits (Monaco, Detroit, Adelaide 2016) still pile up with a full field.
+
 ## 1.0.7
 
 Tested by building and racing more than 90 Assetto Corsa and NR2003 tracks, ovals and road courses, with 24 to 40 AI cars each in an offline

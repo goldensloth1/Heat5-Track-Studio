@@ -31,6 +31,7 @@ import os
 import numpy as np
 
 from . import catalog as CAT
+from . import dirt as DIRT
 from .common import Ground, game_drops, left_of, lonidx, lonidx_drops, near, seg_cross, seg_hits, tangents, to_h5
 
 GHOST_DY = 0.244
@@ -351,6 +352,17 @@ def pit_pairs_at_sf(pitz, a, b, window):
     keep[on] = True
     out = [p_ for k in np.where(keep)[0] for p_ in (pitz[2 * k], pitz[2 * k + 1])]
     return out, int(keep[:on].sum()), int((~keep).sum())
+
+
+def crosses_pit(Mc, PM, nodes, reach=10):
+    """The centre node (of `nodes`: where the lap count jumps from and to) round which the track itself runs across the pit lane, or None
+    (Chicago's street course bridges its own pit road)."""
+    n = len(Mc)
+    for c in nodes:
+        for k in range(int(c) - reach, int(c) + reach):
+            if seg_cross(PM, Mc[k % n], Mc[(k + 1) % n]) is not None:
+                return int(c)
+    return None
 
 
 def lap_drops(center, pitz, snap):
@@ -868,6 +880,44 @@ def calm_middle(R, Lv, lefts, rights, least=(0.93, 0.72), width=9.0):
     return a, b, int(((lefts - a > 0.3) | (rights - b > 0.3)).sum())
 
 
+def oval_width(lefts, rights, dirt=False):
+    """An oval's lanes no wider than Heat 5's own have them (asphalt 21 m, dirt 28 m) and no wider than 1.3 x its usual width: open dirt or
+    an apron beside the corners made them 40 - 50 m, the AI ran up there, left the road and the field stood (Fayetteville: 12 of 24 cars).
+    -> (lefts, rights)"""
+    tot = lefts + rights
+    most = min(28.0 if dirt else 21.0, 1.3 * float(np.median(tot)))
+    from scipy.ndimage import gaussian_filter1d
+    out = [np.where(tot > most, np.minimum(e, np.maximum(most - o, most / 2)), e) for e, o in ((lefts, rights), (rights, lefts))]
+    return tuple(np.minimum(e, gaussian_filter1d(n, 10, mode="wrap")) for e, n in zip((lefts, rights), out))
+
+
+def over_gaps(y, step=1, drop=1.2, most=45.0):
+    """Heights along the lap, straight across where they fall into a gap and come back up: over a short stretch between two jumps of more
+    than `drop` m a metre. Where the lap crosses over itself the bridge is open over the road below, and the upper line took that road's
+    height: the AI braked for the 5 m hole from 48 to 28 m/s and dropped into it (Suzuka 1988)."""
+    y = np.array(y, np.float64)
+    n, d = len(y), np.roll(y, -1) - y                   # d[i]: from i to i + 1
+    jump = drop * max(step / 2.0, 1.0)
+    for i in np.where(d < -jump)[0]:
+        for k in range(1, int(most / step) + 1):
+            j = (i + k) % n
+            if d[j] > jump and abs(y[(j + 1) % n] - y[i]) < 2.0:
+                m = k + 1
+                y[(i + np.arange(1, m)) % n] = y[i] + (y[(j + 1) % n] - y[i]) * np.arange(1, m) / m
+                break
+    return y
+
+
+def funnel(edge, rate=0.08, ahead=300):
+    """An oval's lane edge (per metre, in the driving direction) never comes in faster than a car running beside it can follow: 8 cm a
+    metre. Where an outside wall starts at a corner's exit, the lane ended 15 m further in within a car's length and the cars up there
+    ran into the wall's end (Fayetteville)."""
+    out = np.array(edge, np.float64)
+    for k in range(1, min(ahead, len(out) - 1)):
+        out = np.minimum(out, np.roll(edge, -k) + rate * k)
+    return out
+
+
 def lane_width(lefts, rights, v, slow=12.0, fast=16.0):
     """The lane no wider than Heat 5's own road courses have it (12 m in the corners, 16 m on straights): on the 16 m and more of an
     airfield track the AI goes three abreast into a corner and one of them out of it backwards (Silverstone National: cars stood there in
@@ -935,10 +985,14 @@ def build(pr, did, out_dir, log=print):
                 return _build(pr, did, out_dir, log, **how)
             except DataError:
                 continue
-        raise e from None
+        log("  still: once more with a coarser centre line (Heat 5 allows a step back of 5 of its points, however far apart they are)")
+        try:
+            return _build(pr, did, out_dir, log, 0, step=2 * STEP)
+        except DataError:
+            raise e from None
 
 
-def _build(pr, did, out_dir, log, gentle, hairpins=True):
+def _build(pr, did, out_dir, log, gentle, hairpins=True, step=STEP):
     d = pr.d
     fx = json.load(open(os.path.join(CAT.donor_dir(did), "facts.json")))
     meta = json.load(open(os.path.join(out_dir, "collision.json")))
@@ -950,6 +1004,11 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True):
 
     def hgt(g, q, hint):
         return g.height(q[0], q[2], hint)
+
+    def on_ground(R):
+        """the line's heights from the racing surface (where there is none it keeps its own)"""
+        h = [hgt(g_full, q, q[1] + 1.0) for q in R]
+        R[:, 1] = over_gaps([q[1] if x is None else x for x, q in zip(h, R)])
 
     # ---------------------------------------------------------------- racing line, from S/F, 1 m
     L = d["line"]
@@ -1018,10 +1077,7 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True):
             log(f"  racing line: {n_kink} kink{'s' if n_kink != 1 else ''} smoothed, the line moved {far:.1f} m at most there (Heat 5's AI "
                 f"can't follow a line that turns more than about {limit:.0f} degrees in 4 m)")
             break
-    for i in range(len(R)):
-        h = hgt(g_full, R[i], R[i][1] + 1.0)
-        if h is not None:
-            R[i, 1] = h
+    on_ground(R)
     T = tangents(R)
     Lv = left_of(T)
     lap_m = len(R)
@@ -1057,10 +1113,7 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True):
         if now < was * (1 - pace_.ARC_GAIN):
             R = A_
             lefts_raw, rights_raw = lefts_raw - off, rights_raw + off
-            for i in range(len(R)):
-                h = hgt(g_full, R[i], R[i][1] + 1.0)
-                if h is not None:
-                    R[i, 1] = h
+            on_ground(R)
             T = tangents(R)
             Lv = left_of(T)
             log(f"  racing line: it pinches in the corners; made one steady arc each, inside the track edges (moved {np.abs(off).max():.1f} m at "
@@ -1072,10 +1125,7 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True):
         off = shape_offsets(R, Lv, median_filter(lefts_raw, 15, mode="wrap"), median_filter(rights_raw, 15, mode="wrap"), tune)
         R = R + Lv * off[:, None]
         lefts_raw, rights_raw = lefts_raw - off, rights_raw + off
-        for i in range(len(R)):
-            h = hgt(g_full, R[i], R[i][1] + 1.0)
-            if h is not None:
-                R[i, 1] = h
+        on_ground(R)
         T = tangents(R)
         Lv = left_of(T)
         log(f"  AI line: {tune['wall_gap']:.1f} m extra from walls / edges, smoothing {tune['smooth'] * 100:.0f}%: moved up to "
@@ -1097,7 +1147,7 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True):
     room_l, room_r = rooms()
     cut_l, cut_r = cut_in() if is_road else (0.0, 0.0)
     need = LINE_WALL_ROAD if (d.get("info") or {}).get("kind") == "road" else LINE_WALL_OVAL
-    if is_road:
+    if is_road or DIRT.is_dirt(d):
         end_l, end_r = wall_ends(room_l), wall_ends(room_r)
         cut_l, cut_r = np.maximum(cut_l, end_l), np.maximum(cut_r, end_r)
         n_e = int(((end_l > 0.5) | (end_r > 0.5)).sum())
@@ -1109,10 +1159,7 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True):
         off = shape_offsets(R, Lv, near_l, near_r, dict(smooth=0.0, wall_gap=need + 0.1 - 1.0))
         R = R + Lv * off[:, None]
         lefts_raw, rights_raw = lefts_raw - off, rights_raw + off
-        for i in range(len(R)):
-            h = hgt(g_full, R[i], R[i][1] + 1.0)
-            if h is not None:
-                R[i, 1] = h
+        on_ground(R)
         T = tangents(R)
         Lv = left_of(T)
         room_l, room_r = rooms()
@@ -1176,6 +1223,15 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True):
             lefts, rights, chk = a_, b_, chk2
             log(f"  lanes: the middle calmed over {calmed} m where run-off or a side road swung it about (the AI beside the racing line drives by "
                 "it and braked for bends that are not there)")
+    if not is_road:
+        a_, b_ = oval_width(lefts, rights, DIRT.is_dirt(d))
+        a_, b_ = funnel(a_), funnel(b_)
+        n_w = int((lefts + rights - a_ - b_ > 0.5).sum())
+        chk2 = centre_check(R, Lv, a_, b_)
+        if n_w and (chk["kink"].any() or not chk2["kink"].any()) and chk2["fold"].max() <= max(FOLD_MAX, chk["fold"].max()):
+            log(f"  lanes: {float((lefts + rights).max()):.0f} m wide at most, brought in to {float((a_ + b_).max()):.0f} m and led in gently "
+                f"where the road narrows, over {n_w} m (the AI ran off wider or faster narrowing roads)")
+            lefts, rights, chk = a_, b_, chk2
     lefts, rights, thin = no_pinch(lefts, rights)
     if thin:
         log(f"  track edges: a pinch under 4 m over {thin} m opened to 4.4 m (Heat 5 needs a lane there)")
@@ -1187,7 +1243,7 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True):
     for note in notes:
         log("  " + note)
     center = []
-    for i in range(0, len(R), 4):
+    for i in range(0, len(R), step):
         l = R[i] + Lv[i] * lefts[i]
         r = R[i] - Lv[i] * rights[i]
         for q in (l, r):
@@ -1195,6 +1251,9 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True):
             q[1] = h if h is not None else R[i][1]
         center += [l, r] if fx["centre_first_left"] else [r, l]
     C = np.array(center)
+    for side in (0, 1):
+        C[side::2, 1] = over_gaps(C[side::2, 1], step=step)
+    center = list(C)
     Mc = (C[0::2] + C[1::2]) / 2
     wd = lefts + rights
     log(f"  racing line {lap_m} m, width min / median {wd.min():.1f} / {np.median(wd):.1f} m")
@@ -1217,7 +1276,12 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True):
         f"x{gear_scale:.3f}{' (base gearing kept)' if gear_scale == 1.0 else ''}")
     kind = (d.get("info") or {}).get("kind") or "oval"
     from . import pace as pace_
-    if kind == "road":
+    dirt_on = DIRT.is_dirt(d)
+    if dirt_on:
+        v_oval = DIRT.lap(R, bank)
+        t_model = pace_.lap_time(R, v_oval)
+        gear_scale = 1.0                                       # the Dirt series brings its own setups, geared for its own tracks
+    elif kind == "road":
         v_road = pace_.road_lap(R, bank)
         t_model = pace_.lap_time(R, v_road) / PORT_PACE
     else:
@@ -1225,14 +1289,19 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True):
         t_model = pace_.lap_time(R, v_oval)
     st = d.get("settings") or {}
     target = st.get("cup_lap_target") or st.get("line_lap_target")
+    taught = st.get("taught_laps")
+    if taught and ((taught.get("surface") if isinstance(taught, dict) else None) == "dirt") != dirt_on:
+        log("  your laps were driven on " + ("asphalt" if dirt_on else "dirt") + ": the line stays, their speeds and lap time do not count here "
+            "(teach the AI again with laps on this surface)")
+        target = taught = None
     pace = float(st.get("ai_pace") or 1.0) * tune["speed"]
     cup = float(target) / tune["speed"] if target else t_model / max(pace, 0.5)
     seg = np.linalg.norm(np.diff(np.vstack([R, R[:1]]), axis=0), axis=1)
-    taught = bool(st.get("taught_laps"))
     if taught and spd.max() > 5 and np.ptp(spd) > 1.0:
         use, shape = spd, "your laps"
     else:               # the project's speeds are the import's first guess (the editor has no way to change them)
-        use, shape = (v_road, "Heat 5's own road laps") if kind == "road" else (v_oval, "Heat 5's own oval laps")
+        use, shape = (v_oval, "Heat 5's own dirt laps") if dirt_on else (v_road, "Heat 5's own road laps") if kind == "road" else \
+            (v_oval, "Heat 5's own oval laps")
     v_cup = use * (float((seg / np.maximum((use + np.roll(use, -1)) / 2, 0.5)).sum()) / cup)
     if abs(tune["corner"] - 1.0) > 1e-3:
         # corner speed: the slow parts of the lap (1 = slowest corner, 0 = fastest straight) scaled, straights untouched
@@ -1245,6 +1314,10 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True):
         f"{shape}), top {v_cup.max() * 2.237:.0f} mph, slowest {v_cup.min() * 2.237:.0f} mph")
     gl = {LEAGUES[k]: v for k, v in ((0, fx["ghosts"].get("Cup")), (1, fx["ghosts"].get("Xfinity")), (2, fx["ghosts"].get("Truck")))}
     ratios = {lg: (t / gl["Cup"]) for lg, t in gl.items() if t}
+    dirt = DIRT.plan(d, float(target) if target else t_model, DIRT.corner_bank(curvature(R), bank)) if dirt_on else None
+    if dirt:                                                   # the Cup slot carries the late models' lap (builder: league 3)
+        ratios["Truck"] = DIRT.TRUCK[2]
+        log(f"  dirt track: races in Heat 5's Dirt series on {dirt['table']}'s tables")
 
     def make_ghost(scale):
         sp = v_cup / scale
@@ -1276,8 +1349,8 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True):
     PL, s_pl, _ = resample(to_h5(pit["lane"], y_off), 1.0, closed=False)
     if pit.get("stalls"):
         PL, cut = one_way_lane(PL, Mc, np.linalg.norm((C[0::2] - C[1::2])[:, [0, 2]], axis=1) / 2
-                               + np.maximum(np.maximum(road_l - lefts, road_r - rights), 0)[::4],
-                               [to_h5(s_["p"], y_off) for s_ in pit["stalls"]])
+                               + np.maximum(np.maximum(road_l - lefts, road_r - rights), 0)[::step],
+                               [to_h5(s_["p"], y_off) for s_ in pit["stalls"]], step=step)
         if cut:
             log(f"  pit lane: {' and '.join(cut)} left out: it counts as another part of the lap there (Heat 5 numbers the lane by the "
                 "nearest piece of track and stops at the loading screen when the numbers run backwards)")
@@ -1352,8 +1425,8 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True):
     # our stall stations along the lane
     ss = sorted(float(s_pl[near(PL, s_["p"])]) for s_ in stalls_in)
     lo_lim, hi_lim = 10.0, s_pl[-1] - 10.0 - (15.0 if fx.get("pace_stall") else 0.0)
-    lon = lane_lon(Mc, PL, float(STEP))
-    past = np.where(np.diff(lon) < -len(Mc) * STEP / 2)[0]
+    lon = lane_lon(Mc, PL, float(step))
+    past = np.where(np.diff(lon) < -len(Mc) * step / 2)[0]
     sx = float(s_pl[past[0] + 1]) if len(past) else (0.0 if lon[0] < SF_START else None)      # lane metres where it passes S/F
     if sx is not None and ss and sx < ss[0] < sx + 80.0 and hi_lim - (sx + SF_START + 12.0) > min_gap * (MIN_FIELD + 8):
         # pit road starts just after the S/F line (Mount Panorama): no stall in its first metres, a lane inside one lap may have to start
@@ -1625,7 +1698,7 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True):
         b_try = a_try + dirsf * length
         other = [k for k, _ in seg_hits(np.vstack([Mc, Mc[:1]]), a_try, b_try) if 3 <= k <= nC - 4]
         if other:
-            why = f"it would cross the racing line again {other[0] * 4} m from S/F"
+            why = f"it would cross the racing line again {other[0] * step} m from S/F"
             continue
         gap = sf_wrap_gap(Mc, PMp, a_try, b_try)
         found.append((label, a_try.copy(), b_try, seg_cross(PMp, a_try, b_try), gap))
@@ -1689,6 +1762,11 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True):
             log(f"  pit lane: {n_out} of its points by the S/F line left out (Heat 5 may start the lap count again anywhere from "
                 f"{-window[0]:.1f} m before to {window[1]:.1f} m after the line there; only the point on the line may lie in that stretch)")
         drops, late = lap_drops(center, pit_out, snap)
+        over = crosses_pit(Mc, PMp, drops[0][1:] if drops else ())
+        if over is not None:
+            raise DataError(f"another part of the track (about {over * step} m into the lap) crosses pit road. Heat 5 numbers pit road by the nearest "
+                            "piece of track and stops at the loading screen ('lonidx goes in reverse') where that piece belongs to another part "
+                            "of the lap: this layout needs a pit road elsewhere (Pit road step), or another layout of the track")
         if drops:
             raise DataError(f"Heat 5's pit-lane check would fail ('lonidx goes in reverse' at pit node {drops[0][0]} of {len(pit_out) // 2}, "
                             f"S/F line at {snap}): about {(snap - drops[0][0]) * 2} m before the S/F line the pit lane is nearer to another "
@@ -1698,15 +1776,20 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True):
                             f"S/F line at {snap}): about {(late[0] - snap) * 2} m after the S/F line the pit lane still counts as before it "
                             "(the track bends at the S/F line, or the pit lane lies far from it); move the S/F line to a straight part "
                             "beside pit road (Start & grid step)")
+        own = game_drops(center, pit_out, (a_end, b_end))
+        if own:
+            raise DataError(f"Heat 5's pit-lane check would fail ('lonidx goes in reverse' {own[0][0]} m along the pit lane, where the lane is "
+                            f"nearer to a part of the track {own[0][1] - own[0][2]} of Heat 5's points further back): the pit lane is far from "
+                            "the track there or bends sharply; move or smooth it there (Pit road step)")
         back = steps_back(center, pit_out, snap)
         sure = [b_ for b_ in back if b_[1] - b_[2] > 30]
         if sure:
             raise DataError(f"Heat 5's pit-lane check would fail ('lonidx goes in reverse' at pit node {sure[0][0]} of {len(pit_out) // 2}, "
                             f"S/F line at {snap}): about {(sure[0][0] - snap) * 2} m after the S/F line the pit lane is nearer to a part of "
-                            f"the track {(sure[0][1] - sure[0][2]) * 4} m further back than to the part it runs along; move or smooth it there "
+                            f"the track {(sure[0][1] - sure[0][2]) * step} m further back than to the part it runs along; move or smooth it there "
                             "(Pit road step)")
         if back:
-            log(f"  note: about {(back[0][0] - snap) * 2} m after the S/F line the pit lane steps back {(back[0][1] - back[0][2]) * 4} m along "
+            log(f"  note: about {(back[0][0] - snap) * 2} m after the S/F line the pit lane steps back {(back[0][1] - back[0][2]) * step} m along "
                 f"the track (pit node {back[0][0]}{', and at ' + str(len(back) - 1) + ' more places' if len(back) > 1 else ''}); Heat 5 "
                 "allows 5 of its own centre nodes, which are 4 - 24 m apart: not seen in the game yet")
         # the pit road's own ends when the project has them, else the first / last clear place either side of the S/F crossing
@@ -1750,7 +1833,7 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True):
         # one lap, the way Heat 5's Bristol has its second pit road. The S/F line stays where the track has it, across the track only.
         j_a = int(np.searchsorted(s_pl, s_first))
         j_b = int(np.searchsorted(s_pl, min(s_last + (15.0 if fx.get("pace_stall") else 0.0), s_pl[-1])))
-        j0, j1, why_not = one_lap_lane(Mc, chw, PL, j_a, j_b)
+        j0, j1, why_not = one_lap_lane(Mc, chw, PL, j_a, j_b, step=step)
         if why_not is None:
             PL1, pitz1, clear1 = PL[j0:j1 + 1], pitz[j0:2 * (j1 // 2) + 2], clear[j0:j1 + 1]
             PM1 = (np.array(pitz1)[0::2] + np.array(pitz1)[1::2]) / 2
@@ -1822,7 +1905,7 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True):
     if d_flag > lapG / 2:
         d_flag -= lapG
     d_new = float(np.clip(d_flag * lap_m / lapG, -250.0, -40.0)) if d_flag < 0 else float(np.clip(d_flag * lap_m / lapG, 40.0, 250.0))
-    n_cars = min(len(chosen), 40)
+    n_cars = min(len(chosen), 40 if not dirt else DIRT.TRUCK_FIELD if dirt["truck"] else DIRT.FIELD)
     if is_road:
         d_abs, n_grid, back = grid_room(R, abs(d_new), n_cars)
         if d_abs < abs(d_new) - 1 or n_grid < n_cars:
@@ -1839,8 +1922,10 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True):
                           sf_wrap_window_m=None if window is None else [round(window[0], 2), round(window[1], 2)],
                           sf_pit_node=snap, pit_pairs_left_out=n_out,
                           pit_m=round(float(s_pl[-1]), 1), field_max=n_cars if n_cars < min(n_st, 40) else 0, gear_scale=round(gear_scale, 4), base_lap_m=round(float(lapG), 1), base_cup_lap=round(float(base_lap), 3), cup_lap=round(cup, 2), model_lap=round(t_model, 2), flag_m=round(d_new, 1)),
-              ai=tune,
+              ai=tune, dirt=dirt,
               model=dict(a_lat=cal["a_lat"], vmax=cal["vmax"], acc=list(map(float, cal["acc"])), brk=list(map(float, cal["brk"]))))
+    if dirt:                    # laps per tank, tire wear and driver ratings are scaled from the tables' own track, not from the base
+        gp["checks"].update(base_lap_m=dirt["lap_m"], base_cup_lap=dirt["lap_s"], field_max=n_cars)
     json.dump(gp, open(os.path.join(out_dir, "gameplay.json"), "w"))
     log(f"  gameplay: {len(center) // 2} centre pairs, {len(pit_out) // 2} pit pairs, {n_st} stalls"
         f"{' + pace stall' if fx.get('pace_stall') else ''}, "

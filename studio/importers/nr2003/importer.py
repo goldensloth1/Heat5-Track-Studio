@@ -331,6 +331,7 @@ def classify(cl, lp, log=print):
         fs[j].f["_road"] = key == "ROAD" or (key == "KERB" and zone in RACING)
     if dirt:
         log(f"unpaved racing surface: {share * 100:.0f}% of the AI line runs on dirt / grass: the track zone becomes racing surface")
+        cl.unpaved = True
     return {f"seg{i:03d}_f{j}": v for (i, j), v in keys.items()}
 
 
@@ -474,6 +475,8 @@ def edges(cl, dlong, line_dlat):
                     a_ = x0
                 if x0 <= b_ + 0.05 and x1 > b_:
                     b_ = x1
+        if b_ - a_ < 4.0:               # a sliver of asphalt between kerb and run-off strips (COTA 2021: 2 m under the line): as where none is
+            a_, b_ = min(a_, dl - 4.0), max(b_, dl + 4.0)
         # never past a wall: the racing surface ends at the first wall either side of the line (Pyongyang's whole infield
         # is the same asphalt code, which made a 150 m wide S/F gate)
         wl = []
@@ -647,6 +650,9 @@ def import_nr2003(store, folder, pid=None, log=print):
     rl_path = next((f for f in ("raceline.lp", "race.lp") if arc.has(f)), None)
     line_lp = read_lp(arc.read(rl_path), float(cl.length)) if rl_path else None
     strip_keys = classify(cl, line_lp, log)
+    if getattr(cl, "unpaved", False):
+        info["surface"] = "dirt"
+        log("dirt track: it races in Heat 5's Dirt series (Track details > Racing surface)")
     n_surf = 0
     for k, s in enumerate(ptf.get("surfaces", [])):
         pos = nr_to_ac(s["positions"])

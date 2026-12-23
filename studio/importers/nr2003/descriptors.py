@@ -465,14 +465,20 @@ def _rd_track(r, f):
         # version 8 (2021 tracks, Pyongyang): 3 doubles, two u32s, then a sized block of lighting floats
         f["environment"] = r.f64(3)
         f["env_u32"] = (r.u32(), r.u32())
-        f["env_blob"] = r.raw(r.u32())
+        f["env_blob"] = r.raw(r.u32()) if f["env_u32"][1] else b""          # a count of 0 (Road Atlanta): no block at all
     else:
         f["environment"] = r.f64(21)          # sun direction (3), light/fog values ...
     f["unk"] = r.u32()
     f["num_details"] = r.u32()
-    f["details"] = r.ptrarr()                 # TrackDetail = surface decals (start/finish line)
+    # version 8 writes no array at all for "none of them" (Williams Grove: no details): then the next count follows at once, and
+    # that one's array is exactly 4 bytes an entry (or left out as well, when it is 0: then the segments' array comes)
+    v8 = f["track_version"] >= 8
+    a, b, c = struct.unpack_from("<3I", r.d, r.o) if r.o + 12 <= len(r.d) else (0, 0, 0)
+    left_out = b == 4 * a if a else b == 4 * f["num_segments"] and c != 4 * b
+    f["details"] = [] if v8 and not f["num_details"] and b and left_out else r.ptrarr()    # TrackDetail = decals (S/F line)
     f["num_tsos"] = r.u32()
-    f["tsos"] = r.ptrarr()                    # TSOReference = trackside object placements
+    peek = struct.unpack_from("<I", r.d, r.o)[0] if r.o + 4 <= len(r.d) else 0
+    f["tsos"] = [] if v8 and not f["num_tsos"] and peek == 4 * f["num_segments"] else r.ptrarr()     # TSOReference = object placements
     f["segments"] = r.ptrarr()                # num_segments Segment objects
 
 
@@ -519,7 +525,7 @@ def _rd_tso(r, f):
     f["tso_version"] = r.u32()
     f["file"] = r.string()                    # e.g. tree3.3do
     f["comment"] = r.string()                 # "(N2003 Converter:- Copyright (c) Dave Noonan 2003)"
-    f["flag8"] = r.u8()
+    f["flag8"] = r.u8() if f["tso_version"] >= 3 else 0          # version 2 (La Crosse 2001) has no flag
 
 
 @_reader("SegmentDescriptor")
@@ -597,6 +603,8 @@ def _rd_fsection(r, f):
     to the next F_Section's boundary; the last F_Section has no appearance."""
     _base(r, f)
     f["fs_version"] = r.u32()                 # 4 (Detroit), 5 (2021 tracks: float32 dlats)
+    if f["fs_version"] >= 5:                  # La Crosse 2001: a version 6 track with the later strips and their texture data
+        r.track_v8 = True
     f["dlat"] = tuple(float(x) for x in (r.f32(2) if f["fs_version"] >= 5 else r.f64(2)))
     f["flag8"] = r.u8()
     f["surface"] = r.u32()                    # see SURFACE_NAMES
@@ -642,7 +650,7 @@ def _rd_wsection(r, f):
     f["w3"] = r.u32()
     f["dims"] = r.f64(6)                      # height start, height end, 4 thicknesses
     f["w1"] = r.u32()
-    f["wall_type"] = r.u32()                  # 0 = solid wall, 1 = catch fence
+    f["wall_type"] = r.u32() if f["ws_version"] >= 7 else 0                 # 0 = solid wall, 1 = catch fence
     if f["wall_type"] == 1:
         # catch fence lean profile: f32, u32 (4 on Detroit / Pyongyang, 10 on Daytona RC: not a count), then 8 f32
         # (4 lateral offsets, 4 heights)
@@ -994,7 +1002,7 @@ class Centerline:
             x, y, h = self._seg_point(s, np.array([s["length"]]))
             err = math.hypot(x[0] - s["x1"], y[0] - s["y1"])
             self.max_end_error = max(self.max_end_error, err)
-            if err > 0.05:
+            if err > 0.5:                 # Mid-Ohio 2019 is 9 cm off in one corner: a step nobody sees, no broken file
                 raise ParseError(f"segment {s['index']} geometry mismatch ({err:.4f} m)")
 
     @staticmethod

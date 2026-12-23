@@ -22,6 +22,7 @@ The studio never changes your game itself.
   details, name and pictures.
 - **Builds a complete Heat 5 track**: road, walls and grass collision, racing line and AI pace for Cup, Xfinity and Truck,
   pit stalls, menu pictures and logos, Career and Championship support.
+- **Dirt tracks** race in Heat 5's own Dirt series, with its dirt cars and physics (new in 1.0.8).
 - **Safe collision**: bridges, banners and gantries over the road are taken out of the collision so cars can't be flipped
   under them, and walls are made solid from the track side.
 - **Fits the game**: short pit roads get as many stalls as fit and the field is capped to match; car setups are geared for

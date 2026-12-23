@@ -154,7 +154,7 @@ async function loadBuilds() {
 $('#bm-refresh').onclick = loadBuilds;
 $('#bm-notes').onclick = () => modal('Installing a finished track', `<p>Every track is an <b>H5 Core mod</b> zip.</p><ol>
   <li>Open the Heat 5 Mod Manager: <b>Mods Folder… &gt; Add zip</b> and pick the track's zip.</li>
-  <li>Start the game: H5 Core puts the track in, and it can race in the Cup, Xfinity and Truck careers, Championship seasons and Race Now.</li>
+  <li>Start the game: H5 Core puts the track in, and it can race in the Cup, Xfinity and Truck careers (a dirt track: in the Dirt series), Championship seasons and Race Now.</li>
   <li>Career and Championship: the track takes a free race in the regulation seasons by itself. To choose the race, or when a season is full,
   open <b>Career Tracks…</b> in the Mod Manager, pick the season and choose the track for a race (start a new season to see it).</li>
   <li>To switch it off, untick it in the Mods Folder window.</li>

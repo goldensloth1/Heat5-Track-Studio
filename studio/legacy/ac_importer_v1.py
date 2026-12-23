@@ -91,6 +91,11 @@ def surface_keys(folder, layout):
                                pit=val(c, "IS_PITLANE", "0") == "1", dirt=f("DIRT_ADDITIVE", "0"), damping=f("DAMPING", "0"),
                                bumps=f("SIN_HEIGHT", "0"), wav=val(c, "WAV", "").lower(), ffb=val(c, "FF_EFFECT", "NULL").upper())
             break
+    # a file that gives its plain ROAD a steering effect gives it to everything: then the effect says nothing about kerbs (Le Mans:
+    # the whole road became kerb, "no racing-surface collision")
+    if (keys.get("ROAD") or {}).get("ffb", "NULL") not in ("NULL", "", "0"):
+        for v in keys.values():
+            v["ffb"] = "NULL"
     for k in ("ROAD", "GRASS", "KERB", "SAND", "WALL", "PIT"):     # AC's built-in keys
         keys.setdefault(k, {})
     return keys

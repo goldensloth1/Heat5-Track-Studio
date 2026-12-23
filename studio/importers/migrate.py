@@ -58,6 +58,8 @@ def migrate(v1_folder, v2_folder, pid=None, log=print, force_convert=False):
         if k not in d:
             continue
         v = d[k]
+        if k == "info" and isinstance(v, dict) and (pr.track.get("info") or {}).get("surface"):
+            v = {"surface": pr.track["info"]["surface"], **v}          # found by the new import; the first studio never looked
         if k == "line" and isinstance(v, dict):
             v = {a: b for a, b in v.items() if a not in ("step", "bank_deg")}
         if json.dumps(v, sort_keys=True) != json.dumps(pr.track.get(k), sort_keys=True):

@@ -54,6 +54,86 @@ def high_steps(P, ground, log=print):
     return P[keep]
 
 
+TUFT_HIGH, TUFT_WIDE, TUFTS = 0.45, 2.6, 300
+
+
+def no_tufts(W, ground, log=print):
+    """The walls (n, 3, 3) without modelled grass: hundreds of small loose strips that stand on the ground, up to 45 cm high. Estoril has
+    75000 of them, solid in its physics, some at the very inside of a corner: the field drove into them and stood. A handful of such
+    pieces may be blocks somebody placed: they stay."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from .common import Ground
+    if ground is None or len(W) < 2 * TUFTS:
+        return W
+    u, inv = np.unique(np.round(W.reshape(-1, 3), 2), axis=0, return_inverse=True)
+    tri = inv.reshape(-1, 3)
+    n = len(u)
+    a, b = np.r_[tri[:, 0], tri[:, 1]], np.r_[tri[:, 1], tri[:, 2]]
+    nc, lab = connected_components(coo_matrix((np.ones(len(a)), (a, b)), (n, n)), False)
+    lo, hi = np.full((nc, 3), 1e9), np.full((nc, 3), -1e9)
+    np.minimum.at(lo, lab, u)
+    np.maximum.at(hi, lab, u)
+    size = hi - lo
+    small = np.where((size[:, 1] < TUFT_HIGH + 0.2) & (np.hypot(size[:, 0], size[:, 2]) < TUFT_WIDE))[0]
+    if len(small) < TUFTS:
+        return W
+    g = Ground([(ground.reshape(-1, 3), np.arange(len(ground) * 3).reshape(-1, 3))], cell=4.0)
+    out = np.zeros(nc, bool)
+    for c in small:
+        x, z = (lo[c, 0] + hi[c, 0]) / 2, (lo[c, 2] + hi[c, 2]) / 2
+        h = g.height(x, z, hi[c, 1] + 0.5)
+        out[c] = h is not None and hi[c, 1] - h < TUFT_HIGH and lo[c, 1] - h < 0.2
+    if out.sum() < TUFTS:
+        return W
+    log(f"  walls: {int(out.sum())} small loose strips up to {TUFT_HIGH * 100:.0f} cm high left out (modelled grass: cars drive over it)")
+    return W[~out[lab[tri[:, 0]]]]
+
+
+def buried(W, ground, line, log=print, near=8.0, low_at=0.35):
+    """The walls (n, 3, 3) without the ones by the racing line that end at the road's surface: less than 35 cm above the ground on both sides.
+
+    Estoril's road is laid in slabs 30 cm thick whose sides are walls: a few cm of each stood out of the road, and cars stopped dead on the
+    straight (all 40), and on 29 cm blocks beside it, which Heat 5's AI can't see. A wall with lower ground on one side (a drop, a retaining wall) stays."""
+    from scipy.spatial import cKDTree
+    from .common import Ground
+    if ground is None or not len(W) or len(line) < 4:
+        return W
+    L = np.asarray(line, np.float64)
+    d, i = cKDTree(L[:, [0, 2]]).query(W.mean(1)[:, [0, 2]])
+    top = W[:, :, 1].max(1)
+    cand = np.where((d < near) & (np.abs(top - L[i, 1]) < 1.5))[0]
+    if not len(cand):
+        return W
+    c = cKDTree(W[cand].mean(1)[:, [0, 2]])
+    size = np.linalg.norm(np.ptp(ground, axis=1)[:, [0, 2]], axis=1)
+    ground = ground[c.query(ground.mean(1)[:, [0, 2]])[0] < size + 8.0]
+    if not len(ground):
+        return W
+    g = Ground([(ground.reshape(-1, 3), np.arange(len(ground) * 3).reshape(-1, 3))], cell=2.0)
+    P = W[cand]
+    n = np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0])[:, [0, 2]]
+    ln = np.linalg.norm(n, axis=1)
+    V = P + (P.mean(1, keepdims=True) - P) * 0.1
+    out = np.zeros(len(W), bool)
+    for k in np.where(ln > 1e-9)[0]:
+        m = n[k] / ln[k]
+        low = True
+        for x, y, z in V[k]:
+            for side in (1, -1):                 # ground on both sides, and the wall's corner no step above either
+                h = [g.height(x + side * s * m[0], z + side * s * m[1], top[cand[k]] + 1.0) for s in (0.15, 0.4)]
+                h = [q for q in h if q is not None]
+                if not h or y - min(h) >= low_at:
+                    low = False
+                    break
+            if not low:
+                break
+        out[cand[k]] = low
+    if out.any():
+        log(f"  walls: {int(out.sum())} pieces by the racing line that end at the road's surface left out (cars stopped dead on them)")
+    return W[~out]
+
+
 LOOSE_SIZE, LOOSE_NEAR = 2.5, 7.0       # m across at most, m from the racing line at most
 
 

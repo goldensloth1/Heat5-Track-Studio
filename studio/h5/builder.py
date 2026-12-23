@@ -25,7 +25,22 @@ import numpy as np
 
 from ..core import fsutil
 from . import catalog as CAT
+from . import dirt as DIRT
 from .common import Ground, XF_TYPES, dds_read, q2m, q4, qconj, qmul, qrot, qyaw, v3
+
+
+def fill_chunks(tris, limit):
+    """Triangles in order -> as few runs as possible of at most `limit` different vertices each. Even splits by triangle count needed
+    11 colliders where 8 do: walls of fence strips carry many more vertices per triangle than plain ones (Estoril)."""
+    out, i = [], 0
+    while i < len(tris):
+        flat = tris[i:].ravel()
+        first = np.zeros(len(flat), np.int64)
+        first[np.unique(flat, return_index=True)[1]] = 1
+        n = max(1, int(np.searchsorted(np.cumsum(first)[2::3], limit, side="right")))
+        out.append(tris[i:i + n])
+        i += n
+    return out
 
 
 class BuildError(RuntimeError):
@@ -535,7 +550,23 @@ def build(pr, did, out_dir, bundle_name, log=print, multilevel=False):
         write_mesh(o, PREFIX + "unused", np.zeros((0, 3)), None, None, None, None, np.zeros((0, 3), int))
 
     # --- collision
-    pm = {o.read_typetree()["m_Name"]: o.path_id for o in SH("PhysicMaterial")}
+    pm_obj = {o.read_typetree()["m_Name"]: o for o in SH("PhysicMaterial")}
+    pm = {n: o.path_id for n, o in pm_obj.items()}
+    # the game knows a surface by its physic material's NAME; a base without grass or sand of its own (Martinsville has only Track) gave
+    # ports whose grass gripped like asphalt
+    dirt_on = DIRT.is_dirt(pr.d)
+    if pm:
+        proto = pm_obj.get("TrackPhysicMaterial") or next(iter(pm_obj.values()))
+        for n in ("GrassPhysicMaterial", "SandPhysicMaterial") + ((DIRT.MATERIAL,) if dirt_on else ()):
+            if n not in pm:
+                tree = proto.read_typetree()
+                tree["m_Name"] = n
+                if n == DIRT.MATERIAL:
+                    tree["dynamicFriction"] = tree["staticFriction"] = 0.9          # as on the game's own dirt
+                o = add_clone(proto)
+                o.save_typetree(tree)
+                pm[n] = o.path_id
+                say(f"physic material {n} added (the base has none)")
 
     def pmat(*names):
         for n in names:
@@ -543,7 +574,9 @@ def build(pr, did, out_dir, bundle_name, log=print, multilevel=False):
                 return n
         return None
 
-    PM = dict(road=pmat("TrackPhysicMaterial"), berm=pmat("BermPhysicMaterial", "TrackPhysicMaterial"),
+    if dirt_on and DIRT.MATERIAL not in pm:
+        raise BuildError("this base has no physic material to make the dirt surface from: choose another base track")
+    PM = dict(road=pmat(DIRT.MATERIAL) if dirt_on else pmat("TrackPhysicMaterial"), berm=pmat("BermPhysicMaterial", "TrackPhysicMaterial"),
               apron=pmat("ApronPhysicMaterial", "TrackPhysicMaterial"), grass=pmat("GrassPhysicMaterial"),
               sand=pmat("SandPhysicMaterial", "GrassPhysicMaterial"))
 
@@ -560,12 +593,7 @@ def build(pr, did, out_dir, bundle_name, log=print, multilevel=False):
         c = v_[t].mean(1)
         ctr = c[:, [0, 2]].mean(0)
         order_ = t[np.argsort(np.arctan2(c[:, 2] - ctr[1], c[:, 0] - ctr[0]))]     # contiguous stretches around the lap
-        k = max(1, int(np.ceil(len(np.unique(t.ravel())) / limit)))
-        while True:
-            out = np.array_split(order_, k)
-            if all(len(np.unique(x.ravel())) <= limit for x in out):
-                break
-            k += 1
+        out = fill_chunks(order_, limit)
         res = []
         for tt in out:
             u, inv = np.unique(tt.ravel(), return_inverse=True)
@@ -679,10 +707,20 @@ def build(pr, did, out_dir, bundle_name, log=print, multilevel=False):
         pts = gp["center"] if row["name"] == "Centerline" else gp["pit"]
         d["m_p"] = [v3(to_local(row, p)) for p in pts]
         o.save_typetree(d)
+    dirt = gp.get("dirt")
+    if dirt:                                           # the game's tables, cars' chassis and AI lap for a dirt race
+        o = mb_by_class["MGIProviderManager"][0]
+        d = o.read_typetree()
+        d["m_trackname"], d["m_dirt_chassisname"] = dirt["table"], dirt["chassis"]
+        d["m_chassisname"] = DIRT.TRUCK[1] if dirt["truck"] else ""
+        o.save_typetree(d)
+        say(f"dirt track: Heat 5's {dirt['table']} tables, {dirt['chassis']} chassis" + (", trucks too" if dirt["truck"] else ""))
     for o in mb_by_class["MGIGhostData"]:
         d = o.read_typetree()
         row = stock[d["m_GameObject"]["m_PathID"]]
         g = gp["ghost"][{0: "Cup", 1: "Xfinity", 2: "Truck"}[d["m_league"]]]
+        if dirt and d["m_league"] == 0:
+            d["m_league"] = DIRT.LEAGUE
         d["m_p"] = [dict(p=v3(to_local(row, p)), v=v3(dir_local(row, vv) / np.array(row["scale"], np.float64))) for p, vv in zip(g["p"], g["v"])]
         d["m_laptime"] = g["laptime"]
         o.save_typetree(d)

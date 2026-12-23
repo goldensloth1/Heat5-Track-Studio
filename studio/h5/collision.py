@@ -197,7 +197,10 @@ def build(pr, out_dir, log=print):
     _clear_overhead(pr, sets, y_off, log)
     if sets["wall"]:
         from . import walls
-        sets["wall"] = [walls.clean(walls.not_loose(np.concatenate(sets["wall"]), line, log), log)]           # both sides, no flat tops
+        ground = [np.concatenate(sets[k]) for k in GROUND_SETS if sets[k]]
+        ground = np.concatenate(ground) if ground else None
+        W = walls.buried(walls.no_tufts(np.concatenate(sets["wall"]), ground, log), ground, line, log)
+        sets["wall"] = [walls.clean(walls.not_loose(W, line, log), log)]           # both sides, no flat tops
         pit = pr.d.get("pit") or (pr.d.get("track") or {}).get("pit") or {}
         if len(pit.get("lane") or []) > 3 and len(pit.get("stalls") or []) > 3:
             sets["wall"] = [walls.open_pit_counter(sets["wall"][0], to_h5(np.asarray(pit["lane"], np.float64), y_off),

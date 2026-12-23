@@ -172,6 +172,10 @@ def build(pr, out_dir, log=print):
     vis = os.path.join(out_dir, "vis")
     tw = TexWriter(os.path.join(vis, "tex"), log)
     road, asphalt = road_materials(pr, y_off, col, log)
+    from . import dirt
+    dirt_on = dirt.is_dirt(pr.d)
+    if dirt_on:
+        asphalt = set()                      # dirt keeps its own colour: the brightness range is asphalt's
     log(f"  road-class materials: {len(road)}; main asphalt (brightness kept in Heat 5's range, RGBA32): "
         f"{', '.join(sorted(m.split('::')[-1] for m in asphalt)[:10])}")
 
@@ -219,7 +223,7 @@ def build(pr, out_dir, log=print):
         alpha = m.get("alpha", "opaque")
         kind = {"opaque": "opaque", "cutout": "cutout", "blend": "blend"}.get(alpha, "opaque")
         o = dict(name=key, kind=kind, main=None, normal=None, ms=None, occ=None, emis=None, detail=None, main_st=[1, 1, 0, 0],
-                 detail_st=[1, 1, 0, 0], gloss_scale=1.0, glossiness=0.125 if is_road else 0.2, metallic=0.0, bump=0.35 if is_road else 1.0,
+                 detail_st=[1, 1, 0, 0], gloss_scale=1.0, glossiness=(0.03 if dirt_on else 0.125) if is_road else 0.2, metallic=0.0, bump=0.35 if is_road else 1.0,
                  occ_strength=1.0, cutoff=0.5, uvsec=0.0, color=[1, 1, 1, 1], emis_col=[0, 0, 0], road=is_road, asphalt=is_asph)
         rel = m.get("texture")
         glow = bool(m.get("glow"))

@@ -25,6 +25,7 @@ import re
 import shutil
 
 from .. import paths
+from . import dirt as DIRT
 
 TAG = "# h5ts"
 NL = chr(10)
@@ -87,6 +88,8 @@ def wanted(d):
     """-> set of extras this project goes into beyond the Cup / Xfinity / Truck stores: 'latemodel', 'dirt'."""
     mode = mode_of(d)
     info = d.get("info") or {}
+    if DIRT.is_dirt(d):                       # the asphalt series have no data for a dirt track
+        return {"dirt"}
     if mode == "every":
         return {"latemodel", "dirt"}
     extra = set()
@@ -108,6 +111,8 @@ def entries(d, track_id, length_mi):
     if kind == "oval" and length_mi >= 1.9:
         kind = "speedway"
     ex = wanted(d)
+    if DIRT.is_dirt(d):
+        return {}
     e = {"indycar/indycar_kits.txt": [f"{track_id.lower()} = {indycar_kit(kind)}"]}
     if "latemodel" in ex:
         e["../H5LateModel/latemodel_tracks.txt"] = [track_id]
@@ -125,7 +130,8 @@ def write_series_txt(ui_dir, d, track_id, length_mi):
     ex = wanted(d)
     lines = ["# Series entries for this track (NASCAR Heat 5 Track Studio). H5 Track Loader ignores this file; the studio's",
              "# 'Add to my series mods' writes these lines into the installed mods' own files (tagged, removable).",
-             f"mode = {mode_of(d)}", "stores = Cup, Xfinity17, Truck17" + (", Dirt (needs dirt_series = 1)" if "dirt" in ex else "")]
+             f"mode = {mode_of(d)}", "stores = Dirt" if DIRT.is_dirt(d) else
+             "stores = Cup, Xfinity17, Truck17" + (", Dirt (needs dirt_series = 1)" if "dirt" in ex else "")]
     for f, ls in entries(d, track_id, length_mi).items():
         for l in ls:
             lines.append(f"{f}: {l}")
@@ -227,6 +233,8 @@ def manifest_entries(d, track_id, length_mi):
 def summary(d, gd=None):
     """One line for the README / installer: which series get the track."""
     ex = wanted(d)
+    if DIRT.is_dirt(d):
+        return "the Dirt series' track list (Heat 5's own dirt cars and dirt physics)"
     try:
         mods = [x["label"] for x in detect(gd) if not x.get("stock") and x["store"] in ("Cup", "Xfinity", "Truck")]
     except Exception:

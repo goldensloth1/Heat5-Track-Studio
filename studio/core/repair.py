@@ -74,8 +74,12 @@ def run(pr, fix):
     if op == "fill_races":
         ev = dict(tr.get("events") or {})
         info = tr.get("info") or {}
-        for k in ("Cup", "OReilly", "Truck"):          # Heat 5: Cup, Xfinity (stored as OReilly), Truck
-            if not ev.get(k):
+        from ..h5 import dirt
+        on_dirt = dirt.is_dirt({"info": info, "settings": pr.settings})
+        for k in ("Dirt",) if on_dirt else ("Cup", "OReilly", "Truck"):          # Heat 5: Cup, Xfinity (stored as OReilly), Truck
+            if on_dirt:
+                ev[k] = ev.get(k) or dirt.event(info.get("short") or info.get("name") or "Race", float(info.get("length_mi") or 0.5))
+            elif not ev.get(k):
                 ev[k] = default_event(k, info)
         return "Fill in a race for every series", [{"doc": "track", "path": ["events"], "old": tr.get("events") or {}, "new": ev}]
     if op == "lay_out_stalls":

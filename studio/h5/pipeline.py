@@ -20,7 +20,7 @@ import time
 import numpy as np
 
 from ..core import fsutil
-from . import builder, catalog as CAT, collision, donors as DN, gamedata, modfolder, ui, verify, visual
+from . import builder, catalog as CAT, collision, dirt as DIRT, donors as DN, gamedata, modfolder, ui, verify, visual
 
 STEPS = ["collision", "base", "gameplay", "art", "bundle", "verify", "ui", "mod"]
 LABELS = {"collision": "Collision", "base": "Base track", "gameplay": "Racing data", "art": "Track art", "bundle": "Heat 5 bundle",
@@ -90,9 +90,9 @@ def fingerprints(pr, out):
         "collision": _fp(_code("collision", "common"), d.get("objects"), d.get("meshes"), d.get("surfaces"),
                          se.get("terrain_fill"), se.get("h5_multilevel"), _coarse((d.get("line") or {}).get("points")),
                          _coarse((d.get("pit") or {}).get("lane"))),
-        "art": _fp(_code("visual", "common"), d.get("objects"), d.get("meshes"), d.get("materials"), d.get("surfaces"),
+        "art": _fp(_code("visual", "common"), DIRT.is_dirt(d), d.get("objects"), d.get("meshes"), d.get("materials"), d.get("surfaces"),
                    d.get("source"), tex),
-        "bundle": _fp(_code("builder", "common"), _hash(os.path.join(out, "collision.npz")), _hash(os.path.join(out, "gameplay.json")),
+        "bundle": _fp(_code("builder", "common", "dirt"), DIRT.is_dirt(d), _hash(os.path.join(out, "collision.npz")), _hash(os.path.join(out, "gameplay.json")),
                       _files(os.path.join(vis, "meshes.pkl"), os.path.join(vis, "materials.json")),
                       [info.get(k) for k in ("latitude", "longitude", "timezone")], se.get("h5_multilevel")),
         "pictures": _fp(_code("render"), _files(os.path.join(vis, "meshes.pkl"), os.path.join(vis, "materials.json")),

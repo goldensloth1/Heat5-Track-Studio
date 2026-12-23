@@ -165,7 +165,10 @@ def verify(path, col_npz, multilevel=False, log=print):
     g = Ground([(col[k + "_v"], col[k + "_t"]) for k in ("road", "berm", "apron", "grass", "sand", "plane")])
     low, lines, n_ghost, n_stalls, sf_line, cup_line = [], {}, 0, 0, None, None
     want = os.path.join(os.path.dirname(col_npz), "gameplay.json")
-    want = json.load(open(want)).get("ghost", {}).get("Cup", {}).get("p") if os.path.exists(want) else None
+    want = json.load(open(want)) if os.path.exists(want) else {}
+    dirt = want.get("dirt")
+    main_league = 3 if dirt else 0
+    want = want.get("ghost", {}).get("Cup", {}).get("p")
     for o in T(sc, "MonoBehaviour"):
         dd = o.read_typetree()
         cls = scripts.get(dd["m_Script"]["m_PathID"])
@@ -180,7 +183,7 @@ def verify(path, col_npz, multilevel=False, log=print):
             n_ghost += 1
             if len(dd.get("m_p") or ()) > 1500:
                 problems.append(f"the AI line has {len(dd['m_p'])} points; Heat 5 has room for 1500 and crashes at race start with more")
-            if dd["m_league"] == 0 and dd.get("m_p"):
+            if dd["m_league"] == main_league and dd.get("m_p"):
                 W = world_m(gid)
                 cup_line = np.array([W[:3, :3] @ np.array([s["p"]["x"], s["p"]["y"], s["p"]["z"]]) + W[:3, 3] for s in dd["m_p"]])
         elif cls == "MGIPitStalls":

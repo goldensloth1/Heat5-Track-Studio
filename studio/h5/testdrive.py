@@ -20,6 +20,7 @@ import numpy as np
 from ..core import fsutil
 from .. import paths
 from ..core.project import ProjectError
+from . import dirt as DIRT
 from .common import left_of, tangents, to_h5
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -255,7 +256,8 @@ def teach(pr, files, log=print):
         if k in new and len(new[k]) != len(pts):
             _, jj = cKDTree(oldP[:, [0, 2]]).query(N[:, [0, 2]])
             new[k] = [old[k][i] for i in jj]
-    taught = dict(laps=[u["file"] for u in use], best=best["time"], at=time.strftime("%Y-%m-%d %H:%M"))
+    taught = dict(laps=[u["file"] for u in use], best=best["time"], at=time.strftime("%Y-%m-%d %H:%M"),
+                  surface="dirt" if DIRT.is_dirt(pr.d) else "asphalt")
     ch = [{"doc": "track", "path": ["line"], "new": new},
           {"doc": "settings", "path": ["cup_lap_target"], "new": round(best["time"], 2)},
           {"doc": "settings", "path": ["taught_laps"], "new": taught}]

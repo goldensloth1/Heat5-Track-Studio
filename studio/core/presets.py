@@ -11,7 +11,8 @@ import time
 from .. import paths
 
 KEYS = ("h5_donor_choice", "ai_pace", "ai", "enhance")
-TRACK_KEYS = ("version", "source_author", "h5_id", "source_name", "description", "logos", "menu_picture", "loading_picture", "gear_scale")   # the project's own
+TRACK_KEYS = ("version", "source_author", "h5_id", "source_name", "description", "logos", "menu_picture", "loading_picture", "gear_scale",
+              "h5_surface")   # the project's own
 
 # Heat 5's AI presets (studio/h5/aitune.py PRESETS): speed / corners in the bundle, passing + AI grip by the plugin in the mod
 BUILT_IN = {

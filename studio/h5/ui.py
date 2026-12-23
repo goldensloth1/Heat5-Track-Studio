@@ -13,7 +13,7 @@ import re
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from . import donors as DN, series as SER
+from . import dirt as DIRT, donors as DN, series as SER
 
 LEAGUE = {"Cup": "Cup", "OReilly": "Xfinity17", "Truck": "Truck17", "Dirt": "Dirt"}    # race id prefixes (Dirt: Dirt_<track>-Race1)
 SRC_NAME = {"nr2003": "an NR2003", "ac": "an Assetto Corsa", "n21": "a NASCAR 21: Ignition"}
@@ -134,7 +134,10 @@ def build(pr, did, gp, out_dir, version, log=print):
     name, full = (re.sub("[®™©℠]", "", x).strip() for x in (name, info.get("name") or name))      # not in every game font
     loc = ", ".join(x for x in (info.get("city"), info.get("state") or info.get("country")) if x)
     logo(os.path.join(out, "logo.png"), name.upper()[:28], (loc or "NASCAR HEAT 5 TRACK STUDIO").upper()[:40])
-    ev_main = (pr.d.get("events") or {}).get("Cup") or {}
+    evs = pr.d.get("events") or {}
+    ev_main = evs.get("Cup") or {}
+    if gp.get("dirt"):
+        ev_main = evs.get("Dirt") if (evs.get("Dirt") or {}).get("name") else DIRT.event(name, gp["lap_m"] / 1609.344)
     logo(os.path.join(out, "event_logo.png"), (ev_main.get("name") or full).upper()[:28], name.upper()[:40])
     tid, bundle = track_id(pr)
     fx = DN.get(did)
@@ -142,7 +145,10 @@ def build(pr, did, gp, out_dir, version, log=print):
     src = pr.d.get("source") or {}
     mode = SER.mode_of(pr.d)
     extra = SER.wanted(pr.d)
-    donors = DN.slot_donors(did, every=mode == "every")
+    # a dirt track joins only the series its donor races in: listing asphalt tracks too would send Cup cars to it on dirt tables, and the
+    # game's menus would file it as an asphalt track (the loader copies the first donor that fits)
+    dirt = gp.get("dirt")
+    donors = [dirt["table"]] if dirt else DN.slot_donors(did, every=mode == "every")
     lines = [f"# Add-on track (H5 Core mod), made with Heat 5 Track Studio from {SRC_NAME.get(src.get('kind'), 'a')} track",
              f"# ({os.path.basename(str(src.get('path') or '').rstrip('/' + chr(92)))}). Built inside Heat 5's {fx['display']} bundle (scene and physics / AI tables from it); no game file is changed.",
              f"id = {tid}", f"bundle = {bundle}", f"scene = {fx['scene']}", "donor = " + ", ".join(donors),
@@ -153,15 +159,17 @@ def build(pr, did, gp, out_dir, version, log=print):
     if (pr.d.get("settings") or {}).get("h5_multilevel"):
         lines.append("multilevel = 1")
     # every store the loader can add it to: Cup / Xfinity / Truck always (their series mods ride on them), Dirt with dirt_data
-    lines.append("series = " + mode + " (Cup, Xfinity17, Truck17" + (", Dirt" if "dirt" in extra else "") + ("; Late Model list" if "latemodel" in extra else "") + ")")
+    lines.append("series = Dirt" + (", Truck17" if dirt["truck"] else "") if dirt else "series = " + mode + " (Cup, Xfinity17, Truck17" + (", Dirt" if "dirt" in extra else "") + ("; Late Model list" if "latemodel" in extra else "") + ")")
     if "dirt" in extra:
-        lines.append(f"dirt_data = {SER.dirt_data(length_mi)}")
+        lines.append(f"dirt_data = {dirt['table'] if dirt else SER.dirt_data(length_mi)}")
     for key, lg in LEAGUE.items():
         if key == "Dirt" and "dirt" not in extra:
             continue
-        ev = (pr.d.get("events") or {}).get(key)
+        if dirt and key not in (("Dirt", "Truck") if dirt["truck"] else ("Dirt",)):
+            continue
+        ev = evs.get("Dirt" if dirt else key)            # the Trucks run the Dirt race's length: the page shows that one
         if not ev or not ev.get("name") or not ev.get("laps"):
-            ev = default_event(key, name, info.get("kind") or "road", length_mi)
+            ev = DIRT.event(name, length_mi) if dirt else default_event(key, name, info.get("kind") or "road", length_mi)
         laps, st = stages_of(ev)
         lines += [f"event.{lg} = {ev.get('name') or full}", f"laps.{lg} = {laps}", f"stages.{lg} = {st[0]} {st[1]} 0"]
     fm = int((gp.get("checks") or {}).get("field_max") or 0)
@@ -169,7 +177,7 @@ def build(pr, did, gp, out_dir, version, log=print):
         lines += ["# as many cars as the pit lane and the start have room for (H5 Core's own setting)", f"max_cars = {fm}"]
     gs = float((gp.get("checks") or {}).get("gear_scale") or 1.0)
     gs = float((pr.d.get("settings") or {}).get("gear_scale") or gs)          # the user's own (Track details > Gearing)
-    if abs(gs - 1.0) > 1e-4:
+    if abs(gs - 1.0) > 1e-4 and not dirt:           # H5 Core has no such setting for the Dirt series
         lines += [f"# gearing for this track's top speed: the base track's final drive x {gs:.4f} (H5 Core's own settings)"] + gear_lines(did, gs)
     ck = gp.get("checks") or {}
     if ck.get("base_lap_m") and ck.get("base_cup_lap") and ck.get("cup_lap") and not 0.8 <= ck["base_lap_m"] / gp["lap_m"] <= 1.25:
@@ -179,6 +187,9 @@ def build(pr, did, gp, out_dir, version, log=print):
                   f"laps.scale = {ck['base_lap_m'] / gp['lap_m']:.4f}", f"laptime.scale = {ck['cup_lap'] / ck['base_cup_lap']:.4f}"]
     from . import aitune
     ai = aitune.slot_lines(pr.d, did)
+    if dirt and ai:                                                  # made for the asphalt base's own values
+        log("  Passing / AI grip (AI step) are not used in the Dirt series")
+        ai = []
     if ai:
         lines.append("# AI step (passing / AI grip): Heat 5's per-track AI values for this track's races, applied by H5TrackLoader\\plugins\\H5TrackStudio.TrackAI.dll (H5 Core has no setting for them)")
         lines += [f"ai.{k} = {v}" for k, v in ai]

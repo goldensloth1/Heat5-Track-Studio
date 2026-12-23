@@ -106,8 +106,12 @@ class _Fake:
         pass
 
 
+LOOSE = ("DIRT", "GRAVEL", "SAND", "GRASS")          # surfaces a dirt track's racing line can run on
+
+
 def line_is_on(scene, collision, line, skeys, log=print):
-    """Concrete / apron pieces of a source surface the racing line runs along become racing surface (V1.racing_keys)."""
+    """Concrete / apron pieces of a source surface the racing line runs along become racing surface (V1.racing_keys); so does
+    whatever carries the line for a quarter of the lap or more, loose ground too. -> share of the lap on loose ground (a dirt track)."""
     nodes, tris, members = scene["nodes"], {}, {}
     for nid, (p, idx) in collision.items():
         n = nodes[nid]
@@ -115,17 +119,26 @@ def line_is_on(scene, collision, line, skeys, log=print):
             k = (str((n.get("tags") or {}).get("ac_key") or ""), n["collision"])
             tris.setdefault(k, []).append(p[idx])
             members.setdefault(k, []).append(nid)
-    if not any(s in ("CONCRETE", "APRON") for _, s in tris):
-        return
+    if not any(s in ("CONCRETE", "APRON", "KERB") + LOOSE for _, s in tris):
+        return 0.0
     keys, on = V1.racing_keys(line, {k: np.concatenate(t) for k, t in tris.items()})
+    loose = sum(on.get(k, 0) for k in on if k[1] in LOOSE and k[1] != "GRASS") / max(len(line), 1)
     for k in sorted(keys):
         name, surf = k
+        # a dirt track may have a key per lane or turn: all of them are its track, however little of the lap each carries
+        if surf in ("KERB",) + LOOSE and (on[k] >= 0.25 * len(line) or loose > 0.25 and surf in LOOSE and surf != "GRASS"):
+            for nid in members[k]:
+                nodes[nid]["collision"] = "ROAD"
+            log(f"surface {name}: the racing line runs on it for {on[k] * 100 // max(len(line), 1)}% of the lap, so it is racing surface "
+                f"({len(members[k])} pieces; it would have been {surf.lower()})")
+            continue
         if surf not in ("CONCRETE", "APRON") or (skeys.get(name) or {}).get("valid") is False:      # AC itself: not valid track
             continue
         for nid in members[k]:
             nodes[nid]["collision"] = "ROAD"
         log(f"surface {name}: the racing line runs on it for {on[k] * 100 // max(len(line), 1)}% of the lap, so it is racing surface "
             f"({len(members[k])} pieces; it would have been {'concrete run-off' if surf == 'CONCRETE' else 'apron'})")
+    return loose
 
 
 def unnamed_road(scene, loose, collision, line, log=print):
@@ -523,7 +536,11 @@ def import_ac(store, folder, layout=None, log=print):
                                      "in": float(c.get("IN_POINT", "0").split(";")[0] or 0),
                                      "out": float(c.get("OUT_POINT", "0").split(";")[0] or 0)})
     unnamed_road(B.scene, loose, collision, d["line"].get("points") or [], log)
-    line_is_on(B.scene, collision, d["line"].get("points") or [], skeys, log)
+    loose_share = line_is_on(B.scene, collision, d["line"].get("points") or [], skeys, log)
+    if loose_share > 0.25:
+        d["info"]["surface"] = "dirt"
+        log(f"dirt track: {loose_share * 100:.0f}% of the racing line runs on loose ground. It races in Heat 5's Dirt series (Track details > "
+            "Racing surface)")
     # finish_common needs the drivable collision triangles (banking) in world space: same rule as v1 (render-independent)
     d["objects"] = [{"physics": B.scene["nodes"][nid]["collision"], "mesh": nid} for nid in collision]
     V1.finish_common(_Fake(d, collision), log=log)
