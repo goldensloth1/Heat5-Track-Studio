@@ -55,6 +55,24 @@ def merge_cap(by_mat, room):
     return cap
 
 
+def share_objects(by_mat, room, casts):
+    """More materials than render objects: one object can draw several materials (a sub-mesh each). The smallest materials share, the big
+    ones keep their own. casts(mat) keeps shadow casters and the rest apart. -> list of material lists, at most `room` when possible."""
+    n = {k: sum(len(c["pos"]) for c in v) for k, v in by_mat.items()}
+    out = [[k] for k in sorted(by_mat, key=n.get)]
+    while len(out) > room:
+        a = out.pop(0)
+        b = next((g for g in out if casts(g[0]) == casts(a[0])), None)
+        if b is None:
+            out.append(a)
+            if len({casts(g[0]) for g in out}) == len(out):
+                break
+            continue
+        b.extend(a)
+        out.sort(key=lambda g: sum(n[k] for k in g))
+    return out
+
+
 def root_inverse(d):
     """Local (position, rotation, scale) that puts a child of the root transform tree d at identity in the world; None when no such
     frame exists (a turned root with uneven scale). An identity root gives exactly (0, 0, 0), (0, 0, 0, 1), (1, 1, 1)."""
@@ -206,7 +224,7 @@ def build(pr, did, out_dir, bundle_name, log=print, multilevel=False):
         go_obj[gid].save_typetree(d)
 
     # --- mesh writer: stream 0 pos, normal, tangent (Unity 2017 reads a stream in channel order), stream 1 uv0 + uv1
-    def write_mesh(o, name, pos, nrm, tan, uv, uv1, tri, usage=0, clone_tree=None):
+    def write_mesh(o, name, pos, nrm, tan, uv, uv1, tri, usage=0, clone_tree=None, subs=None):
         d = copy.deepcopy(clone_tree) if clone_tree is not None else o.read_typetree()
         n = len(pos)
         data = b""
@@ -231,6 +249,12 @@ def build(pr, did, out_dir, bundle_name, log=print, multilevel=False):
         d["m_LocalAABB"] = aabb
         d["m_SubMeshes"] = [dict(firstByte=0, indexCount=len(tri) * 3, topology=0, baseVertex=0, firstVertex=0, vertexCount=n,
                                  localAABB=aabb)] if n else []
+        if n and subs:                                     # [(first triangle, triangles, first vertex, vertices)]: one per material
+            d["m_SubMeshes"] = []
+            for t0, nt, v0, nv in subs:
+                a, b = pos[v0:v0 + nv].min(0), pos[v0:v0 + nv].max(0)
+                d["m_SubMeshes"].append(dict(firstByte=t0 * 3 * (4 if big else 2), indexCount=nt * 3, topology=0, baseVertex=0, firstVertex=v0,
+                                             vertexCount=nv, localAABB=dict(m_Center=v3((a + b) / 2), m_Extent=v3((b - a) / 2))))
         d["m_Name"] = name
         d["m_MeshCompression"] = 0
         d["m_IsReadable"] = False
@@ -429,20 +453,28 @@ def build(pr, did, out_dir, bundle_name, log=print, multilevel=False):
         for m in art:
             by_mat.setdefault(m["mat"], []).append(m)
         room = len(free_gos) - (1 if multilevel else 0)
-        if room < len(by_mat) <= room * 1.1:
-            # a few materials too many: the ones that cover the least ground stay out (Willow Springs: 207 for 204), not the whole track
-            def area(ms):
-                return sum(float(np.linalg.norm(np.cross(c["pos"][c["tri"][:, 1]] - c["pos"][c["tri"][:, 0]],
-                                                         c["pos"][c["tri"][:, 2]] - c["pos"][c["tri"][:, 0]]), axis=1).sum()) / 2 for c in ms)
-            size = {k: area(ms) for k, ms in by_mat.items()}
-            gone = sorted(size, key=size.get)[:len(by_mat) - room]
-            for k in gone:
-                del by_mat[k]
-            say(f"  WARNING: {len(gone)} material(s) more than the base track can draw: the smallest left out ("
-                + ", ".join(f"{k} {size[k]:.1f} m2" for k in gone[:6]) + ")")
-        if len(by_mat) > room:                         # one mesh per material is the fewest there can be (the loop never ended here)
-            raise BuildError(f"this track draws with {len(by_mat)} materials and the base track has {room} free render objects: "
-                             "choose a bigger base track on the Build page, or hide objects")
+        casts = lambda k: vis["materials"][k]["kind"] not in ("blend", "decal")
+        together = []
+        if len(by_mat) > room:
+            groups = share_objects(by_mat, max(room, 1), casts)
+            if len(groups) > room:
+                raise BuildError(f"the base track has only {room} free render objects: choose a bigger base track on the Build page")
+            together = [g for g in groups if len(g) > 1]
+            say(f"  {len(by_mat)} materials for {room} free render objects: the {sum(map(len, together))} smallest share {len(together)} objects")
+        joint = []
+        for g in together:
+            P = {k: [] for k in ("pos", "nrm", "tan", "uv", "uv1", "tri")}
+            subs, off, nt = [], 0, 0
+            for k in g:
+                t0, v0 = nt, off
+                for c in by_mat.pop(k):
+                    for f_ in ("pos", "nrm", "tan", "uv", "uv1"):
+                        P[f_].append(c[f_])
+                    P["tri"].append(c["tri"] + off)
+                    off, nt = off + len(c["pos"]), nt + len(c["tri"])
+                subs.append((t0, nt - t0, v0, off - v0))
+            joint.append(dict({f_: np.concatenate(x) for f_, x in P.items()}, name=f"shared_{len(joint)}", mat=g[0], mats=g, subs=subs))
+        room -= len(joint)
         cap = merge_cap(by_mat, room)
         art = []
         for mat, lst in by_mat.items():
@@ -460,6 +492,7 @@ def build(pr, did, out_dir, bundle_name, log=print, multilevel=False):
                     cur = []
                 if x is not None:
                     cur.append(x)
+        art += joint
         say(f"merged art meshes to {len(art)} (cap {cap} verts) for {len(free_gos)} free objects")
     if len(free_gos) < len(art) + (1 if multilevel else 0):
         raise BuildError(f"not enough free render objects in the base ({len(free_gos)} for {len(art)} meshes)")
@@ -471,7 +504,7 @@ def build(pr, did, out_dir, bundle_name, log=print, multilevel=False):
             o = add_clone(pool_mesh[0])
             base = mesh_base
             n_mesh_clone += 1
-        write_mesh(o, PREFIX + m["name"], m["pos"], m["nrm"], m["tan"], m["uv"], m["uv1"], m["tri"], clone_tree=base)
+        write_mesh(o, PREFIX + m["name"], m["pos"], m["nrm"], m["tan"], m["uv"], m["uv1"], m["tri"], clone_tree=base, subs=m.get("subs"))
         f = comp["MeshFilter"][gid]
         d = f.read_typetree()
         d["m_Mesh"] = dict(m_FileID=1, m_PathID=o.path_id)
@@ -479,7 +512,7 @@ def build(pr, did, out_dir, bundle_name, log=print, multilevel=False):
         rn = comp["MeshRenderer"][gid]
         d = rn.read_typetree()
         d["m_Enabled"] = True
-        d["m_Materials"] = [dict(m_FileID=1, m_PathID=mat_id[m["mat"]])]
+        d["m_Materials"] = [dict(m_FileID=1, m_PathID=mat_id[k]) for k in m.get("mats") or [m["mat"]]]
         d["m_CastShadows"] = 0 if vis["materials"][m["mat"]]["kind"] in ("blend", "decal") or not m.get("shadows", True) else 1
         d["m_ReceiveShadows"] = 1
         d["m_LightmapIndex"] = 65535

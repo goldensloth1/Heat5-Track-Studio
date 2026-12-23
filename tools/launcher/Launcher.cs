@@ -16,9 +16,30 @@ static class Launcher
 {
     static string Quote(string s) { return "\"" + s.Replace("\"", "\\\"") + "\""; }
 
+    // Windows PowerShell by its full path: some PCs have a PATH that lost its folder ("The system cannot find the file
+    // specified"). Then PowerShell 7 (pwsh) if that is all there is, then whatever PATH finds.
+    static string FindPowerShell()
+    {
+        string win = Environment.GetEnvironmentVariable("SystemRoot") ?? "C:\\Windows";
+        string[] cands = {
+            Path.Combine(win, "System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
+            Path.Combine(win, "Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "PowerShell\\7\\pwsh.exe"),
+        };
+        foreach (var c in cands) if (File.Exists(c)) return c;
+        foreach (var name in new[] { "powershell.exe", "pwsh.exe" })
+            foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';'))
+            {
+                try { var c = Path.Combine(dir.Trim().Trim('"'), name); if (File.Exists(c)) return c; } catch { }
+            }
+        return null;
+    }
+
     static int Run(string ps1, string args, bool visible)
     {
-        var psi = new ProcessStartInfo("powershell.exe",
+        string shell = FindPowerShell();
+        if (shell == null) throw new FileNotFoundException("Windows PowerShell was not found on this PC.");
+        var psi = new ProcessStartInfo(shell,
             "-NoProfile -ExecutionPolicy Bypass -File " + Quote(ps1) + args);
         psi.UseShellExecute = false;
         psi.CreateNoWindow = !visible;
@@ -52,7 +73,9 @@ static class Launcher
         }
         catch (Exception e)
         {
-            MessageBox.Show("Could not start Windows PowerShell:\n" + e.Message, "Heat 5 Track Studio", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show("Could not start Windows PowerShell:\n" + e.Message + "\n\nThe studio needs Windows PowerShell, which comes with Windows. "
+                + "If it was removed, turn it back on in Settings > System > Optional features (or Windows Features), "
+                + "or install PowerShell 7 from Microsoft, then start the studio again.", "Heat 5 Track Studio", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
     }

@@ -144,12 +144,16 @@ class LooseFirst:
         self.arc = arc
         self.loose = {f.lower(): os.path.join(folder, f) for f in os.listdir(folder)
                       if not f.lower().endswith(".dat") and os.path.isfile(os.path.join(folder, f))}
+        # the ground textures keep their folder's name (trackmat\\wall.mip), loose or packed
+        sub = os.path.join(folder, "trackmat")
+        self.packed = {("trackmat\\" + f).lower(): os.path.join(sub, f) for f in (os.listdir(sub) if os.path.isdir(sub) else [])}
+        self.loose.update(self.packed)
         self.low = {n.lower(): n for n in arc.names()}
 
     def names(self):
         seen = {n.lower(): n for n in self.arc.names()}
         for k, p in self.loose.items():
-            seen[k] = os.path.basename(p)
+            seen[k] = ("trackmat\\" if k in self.packed else "") + os.path.basename(p)
         return list(seen.values())
 
     def has(self, name):
@@ -164,6 +168,8 @@ class LooseFirst:
         b = k.replace("/", "\\").rsplit("\\", 1)[-1]
         if b in self.loose:
             return b
+        if "trackmat\\" + b in self.loose:
+            return "trackmat\\" + b
         for stored in self.low:
             if stored.replace("/", "\\").rsplit("\\", 1)[-1] == b:
                 return self.low[stored]
@@ -177,13 +183,33 @@ class LooseFirst:
         return self.arc.read(self.low.get(name.lower(), name))
 
 
+class NoArchive:
+    """A track shipped with all its files loose and no .dat at all (Auburndale): NR2003 runs those too."""
+
+    def names(self):
+        return []
+
+    def read(self, name):
+        raise KeyError(name)
+
+
+def open_track(folder):
+    """-> (the .dat's path, or None when every file is loose; the files, loose ones first)"""
+    p = find_dat(folder)
+    from . import dat as DAT
+    return p, LooseFirst(DAT.DatArchive(p) if p else NoArchive(), folder)
+
+
 def find_dat(folder):
     base = os.path.basename(os.path.normpath(folder))
     cand = os.path.join(folder, base + ".dat")
     if os.path.exists(cand):
         return cand
-    dats = sorted(glob.glob(os.path.join(folder, "*.dat")), key=os.path.getsize, reverse=True)
+    names = os.listdir(folder)                   # not glob: a folder named "Track [2021]" is a pattern to it
+    dats = sorted((os.path.join(folder, n) for n in names if n.lower().endswith(".dat")), key=os.path.getsize, reverse=True)
     if not dats:
+        if any(n.lower().endswith(".ptf") for n in names):
+            return None
         raise FileNotFoundError(f"no .dat in {folder}")
     return dats[0]
 
@@ -519,25 +545,24 @@ def default_events(cup_laps, short, lap_m=0.0):
 def import_nr2003(store, folder, pid=None, log=print):
     from . import descriptors as DS
     folder = os.path.abspath(folder)
-    dat_path = find_dat(folder)
-    arc = LooseFirst(DatArchive(dat_path), folder)
+    dat_path, arc = open_track(folder)
     names = arc.names()
     # every track file may be loose in the folder or inside the .dat (New Smyrna keeps its .lp / .cam there); loose wins
     ini_text = INI.decode(arc.read("track.ini")) if arc.has("track.ini") else ""
     cfg = INI.parse(ini_text)
     tr = cfg.get("track", {})
     name = tr.get("track_name") or os.path.basename(folder)
-    log(f"NR2003 track: {name} ({os.path.basename(dat_path)}, {os.path.getsize(dat_path) / 1e6:.1f} MB)")
+    log(f"NR2003 track: {name} ({f'{os.path.basename(dat_path)}, {os.path.getsize(dat_path) / 1e6:.1f} MB' if dat_path else 'loose files, no .dat'})")
     notes = []
     # the track file NR2003 loads is named like the folder / the .dat (Daytona RC's .dat still holds an older
     # Daytona_Road_V8.ptf next to the loose Daytona_RC_20.ptf)
     ptfs = [n for n in names if n.lower().endswith(".ptf")]
-    want = [os.path.basename(folder).lower() + ".ptf", os.path.splitext(os.path.basename(dat_path))[0].lower() + ".ptf"]
+    want = [os.path.basename(folder).lower() + ".ptf", os.path.splitext(os.path.basename(dat_path or folder))[0].lower() + ".ptf"]
     ptf_name = next((n for w in want for n in ptfs if n.lower() == w), None) or next(
         (n for n in ptfs if n.lower() in arc.loose), None) or (ptfs[0] if ptfs else None)
     if not ptf_name:
         raise ValueError("no .ptf track file in the folder or its .dat")
-    pr = store.create(pid or os.path.basename(folder), name, {"kind": "nr2003", "path": folder, "dat": os.path.basename(dat_path)})
+    pr = store.create(pid or os.path.basename(folder), name, {"kind": "nr2003", "path": folder, "dat": os.path.basename(dat_path) if dat_path else None})
     d = pr.d
     info = d["info"]
     ttype = int(INI.num(tr, "track_type", 0) or 0)

@@ -470,9 +470,15 @@ def p60(c):
                 "label": f"take the {nn} deck triangle(s) out of the physics"} if not drawn else
                {"kind": "manual", "label": "split the deck off the drawn mesh (All objects > Edit mesh), then take its collision off"})
         n0 = c.pr.scene["nodes"][first]
-        return [_f(R["P-60"], f"{nn} drivable triangle(s) 2-9 m over the racing line in {len(hits)} object(s), e.g. {n0['name']}: the game "
+        out = [_f(R["P-60"], f"{nn} drivable triangle(s) 2-9 m over the racing line in {len(hits)} object(s), e.g. {n0['name']}: the game "
                    f"keeps only the top surface, the road under it loses its physics = cars flip there (Road America bridges)",
                    target=first, fix=fix)]
+        if drawn:
+            # the collision step takes them out by itself and the picture stays: nothing to stop a build for (aa_atlanta's 3 m mat on
+            # the flag stand, 2026-12-23)
+            out[0].update(severity="info", blocks=False)
+            out[0]["text"] += ". The build takes them out of the physics by itself; the picture stays"
+        return out
 
 
 @_reg("P-61", "Wall leaning over the road", "warn", stage="compare")

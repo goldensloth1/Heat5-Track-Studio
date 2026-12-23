@@ -259,12 +259,11 @@ def reread_textures(pr):
     import os
     from PIL import Image
     from ..importers.nr2003 import importer as NI, mip as MP
-    from ..importers.nr2003.dat import DatArchive
     src = pr.header.get("source") or {}
     folder = src.get("path") or ""
     if src.get("kind") != "nr2003" or not os.path.isdir(folder):
         raise RepairError("the NR2003 track folder is gone: import the track again")
-    arc = NI.LooseFirst(DatArchive(NI.find_dat(folder)), folder)
+    arc = NI.open_track(folder)[1]
     first = (pr.source_doc("scene") or {}).get("materials") or {}
     ch, n, failed = [], 0, 0
     for mid, m in pr.scene["materials"].items():

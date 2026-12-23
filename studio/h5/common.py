@@ -241,6 +241,40 @@ def lonidx_drops(center, pit):
     return drops
 
 
+def game_nodes(pairs):
+    """The nodes Heat 5 makes of a zig-zag line of ours (MGICenterline.CreateLinePoints): a quarter and three quarters of the way between
+    two pairs."""
+    P = np.asarray(pairs, np.float64)
+    m = (P[:-1] + P[1:]) / 2
+    return (m[:-1] + m[1:]) / 2
+
+
+def game_drops(center, pit):
+    """[(metres along the pit lane, centre node from, to)] where Heat 5 finds the pit lane running backwards along the lap, counted on the
+    nodes it makes and keeps itself: pit nodes at least 3 m apart, centre nodes thinned to where the line bends 1 degree or 24 m passed.
+    Our own pairs can sit just under its limit of 5 centre nodes where its nodes are over it (Bowman Gray: 'pitlane lonidx seems to go in
+    reverse' at race load, no drop on our pairs). The count starting again at the S/F line is not one of them."""
+    C, P = game_nodes(center), game_nodes(pit)
+    if len(C) < 8 or len(P) < 2:
+        return []
+    keep = [0]
+    for i in range(1, len(C) - 1):
+        a, b = (C[i] - C[keep[-1]])[[0, 2]], (C[i + 1] - C[i])[[0, 2]]
+        if abs(np.degrees(np.arctan2(a[0] * b[1] - a[1] * b[0], a @ b))) > 1.0 or np.hypot(*(C[i + 1] - C[keep[-1]])[[0, 2]]) > 24.0:
+            keep.append(i)
+    at = [0]
+    for i in range(1, len(P)):
+        if np.hypot(*(P[i] - P[at[-1]])[[0, 2]]) >= 3.0:
+            at.append(i)
+    s = np.r_[0, np.cumsum(np.hypot(*np.diff(P[:, [0, 2]], axis=0).T))]
+    out = {}
+    for Cn in (C, C[keep]):
+        for k, a, b in lonidx_drops(np.repeat(Cn, 2, 0), np.repeat(P[at], 2, 0)):
+            if a - b < len(Cn) // 2:
+                out.setdefault(int(s[at[k]]), (int(s[at[k]]), a, b))
+    return [out[k] for k in sorted(out)]
+
+
 def seg_hits(P, a, b):
     """Every crossing of segment a-b with polyline P (2D, x/z): [(k, t)], k = polyline segment, t = 0..1 along a-b, sorted by t."""
     P = np.asarray(P, np.float64)

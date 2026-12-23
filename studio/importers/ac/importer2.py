@@ -27,7 +27,7 @@ from .. import convert_v1
 from . import kn5 as KN5
 
 SLOT = {"txDiffuse": "diffuse", "txNormal": "normal", "txDetail": "detail", "txMask": "mask", "txMaps": "maps"}
-SURFACE_NAME = re.compile(r"^\d+([A-Za-z][A-Za-z_\-]*?)(?:[\d._]|$)")      # AC's physics mesh naming: 1ROAD_03, 12GRASS, 1WALL.001
+SURFACE_NAME = re.compile(r"^\d+([A-Za-z][A-Za-z_\-]*?)(?:[\d._\s]|$)")    # AC's physics mesh naming: 1ROAD_03, 12GRASS, 1WALL.001
 
 
 def read_models_ini(folder, layout):
@@ -126,6 +126,27 @@ def line_is_on(scene, collision, line, skeys, log=print):
             nodes[nid]["collision"] = "ROAD"
         log(f"surface {name}: the racing line runs on it for {on[k] * 100 // max(len(line), 1)}% of the lap, so it is racing surface "
             f"({len(members[k])} pieces; it would have been {'concrete run-off' if surf == 'CONCRETE' else 'apron'})")
+
+
+def unnamed_road(scene, loose, collision, line, log=print):
+    """AC drives on every mesh whose name starts with a number, also when the rest is no surface of surfaces.ini (aa_dover's road is
+    1rroad). Such meshes become racing surface when the racing line runs on them where no named surface is under it."""
+    if not loose or len(line) < 3:
+        return
+    nodes, tris, members = scene["nodes"], {}, {}
+    for nid, (p, idx) in collision.items():
+        if nodes[nid]["collision"] not in (None, "", "WALL"):
+            tris.setdefault("", []).append(p[idx])
+    for nid, (key, p, idx) in loose.items():
+        tris.setdefault(key, []).append(p[idx])
+        members.setdefault(key, []).append(nid)
+    keys, on = V1.racing_keys(line, {k: np.concatenate(t) for k, t in tris.items()})
+    for k in sorted(keys - {""}):
+        for nid in members[k]:
+            nodes[nid]["collision"] = "ROAD"
+            collision[nid] = loose[nid][1:]
+        log(f"surface {k}: no surface of that name in surfaces.ini, but the racing line runs on it for "
+            f"{on[k] * 100 // max(len(line), 1)}% of the lap, so it is racing surface ({len(members[k])} pieces)")
 
 
 def off_road_m(points, tris):
@@ -244,6 +265,7 @@ def import_ac(store, folder, layout=None, log=print):
            "physics_only": 0, "lod_far": 0, "missing_files": [], "positioned_files": [], "repeated_files": [], "named_ground": 0}
     tex_seen = {}
     collision = {}           # node id -> (world pos, idx) for finish_common
+    loose = {}               # node id -> (name, world pos, idx): numbered meshes no surface key fits (unnamed_road)
     used_ids = set()
     mesh_refs = set()
     times = {}               # file -> how often models.ini has listed it so far (a tyre wall placed ten times: vrc_mexico)
@@ -393,6 +415,9 @@ def import_ac(store, folder, layout=None, log=print):
             if phys:
                 p = np.c_[v["pos"].astype(np.float64), np.ones(len(v))] @ world_rm
                 collision[mid_] = (p[:, :3], n["idx"].reshape(-1, 3).astype(np.int64))
+            elif sm and n["type"] == 2:
+                p = np.c_[v["pos"].astype(np.float64), np.ones(len(v))] @ world_rm
+                loose[mid_] = (sm.group(1).upper(), p[:, :3], n["idx"].reshape(-1, 3).astype(np.int64))
 
         if root["type"] == 1:
             for c in root["children"]:
@@ -440,7 +465,8 @@ def import_ac(store, folder, layout=None, log=print):
     for sub in ("ai", "offline_ai"):
         fa = os.path.join(lbase, sub, "fast_lane.ai")
         if os.path.exists(fa):
-            tri = [q[i] for nid, (q, i) in collision.items() if B.scene["nodes"][nid]["collision"] not in (None, "", "WALL")]
+            tri = [q[i] for nid, (q, i) in collision.items() if B.scene["nodes"][nid]["collision"] not in (None, "", "WALL")] \
+                + [q[i] for _, q, i in loose.values()]
             src = sound_line(os.path.dirname(fa), np.concatenate(tri) if tri else np.zeros((0, 3, 3)), log)
             p, ex = V1.read_ai(src)
             if len(p) < 3:
@@ -496,6 +522,7 @@ def import_ac(store, folder, layout=None, log=print):
                                      "fov": float(c.get("MAX_FOV", "30").split(";")[0] or 30),
                                      "in": float(c.get("IN_POINT", "0").split(";")[0] or 0),
                                      "out": float(c.get("OUT_POINT", "0").split(";")[0] or 0)})
+    unnamed_road(B.scene, loose, collision, d["line"].get("points") or [], log)
     line_is_on(B.scene, collision, d["line"].get("points") or [], skeys, log)
     # finish_common needs the drivable collision triangles (banking) in world space: same rule as v1 (render-independent)
     d["objects"] = [{"physics": B.scene["nodes"][nid]["collision"], "mesh": nid} for nid in collision]

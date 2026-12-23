@@ -166,7 +166,7 @@ def build(pr, did, gp, out_dir, version, log=print):
         lines += [f"event.{lg} = {ev.get('name') or full}", f"laps.{lg} = {laps}", f"stages.{lg} = {st[0]} {st[1]} 0"]
     fm = int((gp.get("checks") or {}).get("field_max") or 0)
     if fm:
-        lines += ["# the pit lane only fits this many stalls (H5 Core's own setting)", f"max_cars = {fm}"]
+        lines += ["# as many cars as the pit lane and the start have room for (H5 Core's own setting)", f"max_cars = {fm}"]
     gs = float((gp.get("checks") or {}).get("gear_scale") or 1.0)
     gs = float((pr.d.get("settings") or {}).get("gear_scale") or gs)          # the user's own (Track details > Gearing)
     if abs(gs - 1.0) > 1e-4:

@@ -198,9 +198,9 @@ def scan_nr_track(folder):
     dat = base.lower() + ".dat"
     if dat not in names:
         dats = sorted(n for n in names if n.endswith(".dat"))
-        if not dats:
+        if not dats and not any(n.endswith(".ptf") for n in names):
             return None
-        dat = dats[0]
+        dat = dats[0] if dats else None                 # none: every file is loose (NR2003 runs those too)
     from ..importers.nr2003 import ini as NRINI
     t = ini_parse(NRINI.read_text(ini)).get("track", {})          # Windows ANSI text, as the importer reads it
     num = lambda k: (re.findall(r"[\d.]+", t.get(k, "")) or [None])[0]
@@ -218,7 +218,7 @@ def scan_nr_track(folder):
             entry["preview"] = os.path.join(folder, img)
             break
     return {"game": "nr2003", "id": base, "path": os.path.abspath(folder), "name": entry["name"], "layouts": [entry],
-            "dat": dat, "kn5_mb": round(os.path.getsize(os.path.join(folder, dat)) / 1048576, 1)}
+            "dat": dat, "kn5_mb": round(os.path.getsize(os.path.join(folder, dat)) / 1048576, 1) if dat else _folder_size_mb(folder)}
 
 
 def nr_track_dirs(roots, depth=3):

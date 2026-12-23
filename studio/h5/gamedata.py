@@ -31,7 +31,7 @@ import os
 import numpy as np
 
 from . import catalog as CAT
-from .common import Ground, left_of, lonidx, lonidx_drops, near, seg_cross, seg_hits, tangents, to_h5
+from .common import Ground, game_drops, left_of, lonidx, lonidx_drops, near, seg_cross, seg_hits, tangents, to_h5
 
 GHOST_DY = 0.244
 CAR_OFF = 4.0
@@ -229,6 +229,8 @@ def centre_problem(chk, wd):
 
 PORT_PACE = 1.02         # road courses: the AI's target lap this much quicker than the model's (its error is 1.7 %: never a slow AI)
 AI_CUT = 40.0             # m2: the AI's cut inside its line in a corner = this / radius (road courses)
+TIGHTEST_STOCK = 12.8    # m radius: the tightest corner of any Heat 5 track (Indianapolis road course)
+AI_CUT_MAX = 2.5         # m, the most of it that is allowed for
 APEX_ROOM = 1.2           # m between lane and wall on the inside of corners under 40 m radius (none over 120 m)
 LINE_WALL_ROAD, LINE_WALL_OVAL = 1.5, 1.2     # m from the racing line to the nearest wall: Heat 5's own lines keep 1.3 - 3.9 / 1.2 - 2.1
 SF_WRAP_TOL = 1.5        # m along the pit lane between the S/F crossing and Heat 5's lap wrap that is always safe (sf_wrap_gap)
@@ -265,6 +267,14 @@ def track_dir(Mc, at=None, back=8.0):
         if np.linalg.norm(v) >= back and float(v @ ahead) > 0:
             return v / np.linalg.norm(v)
     return ahead / max(np.linalg.norm(ahead), 1e-9)
+
+
+def sf_span(over_pit, road, cos=1.0):
+    """Length of the S/F line from its end at the road's far edge: across the whole pit lane (+ 3 m), and never short of the road's
+    other edge. Where the pit lane lies ON the road at the line (pits outside a short oval, the lane merging along the outside wall),
+    a line that stopped 3 m past the lane ended in the middle of the road: the inside row of the start never crossed it, and those
+    cars swerved into the infield and stopped (Illiana: 18 to 31 of 35 cars, every race)."""
+    return max(over_pit + 3.0, road / max(cos, 0.5) + 0.5)
 
 
 def sf_wrap_gap(Mc, PMp, a, b, back=8.0):
@@ -333,7 +343,11 @@ def pit_pairs_at_sf(pitz, a, b, window):
     sp = np.r_[0, np.cumsum(np.linalg.norm(np.diff(PM[:, [0, 2]], axis=0), axis=1))]
     rel = sp - float(np.interp(cx[0][0], np.arange(len(sp)), sp))
     on = int(np.argmin(np.abs(rel)))
-    keep = ~((rel >= window[0]) & (rel <= window[1]))
+    # The game makes its own nodes a quarter and three quarters of the way between two pairs (MGICenterline.CreateLinePoints): the next
+    # pair has to stand 4 windows off, or its first quarter still lies inside (Kansas 2019, 1.0.6: pairs 2.6 m off, a node 1 m off =
+    # 'pitlane lonidx seems to go in reverse' at race load)
+    lo, hi = (4 * w if abs(w) > 1.0 else w for w in window)
+    keep = ~((rel >= lo) & (rel <= hi))
     keep[on] = True
     out = [p_ for k in np.where(keep)[0] for p_ in (pitz[2 * k], pitz[2 * k + 1])]
     return out, int(keep[:on].sum()), int((~keep).sum())
@@ -556,7 +570,10 @@ def bank_along(P, zig, first_left):
     w = np.maximum(np.linalg.norm((L_ - R_)[:, [0, 2]], axis=1), 1.0)
     slope_rl = (R_[:, 1] - L_[:, 1]) / w
     t = tangents(P)
-    turn_left = np.einsum("ij,ij->i", np.roll(t, -3, 0) - np.roll(t, 3, 0), left_of(t)) > 0
+    # which way it turns, over 30 m each side: over 3 m the noise of a ghost's points turned single metres of Daytona's 30 deg corners the
+    # wrong way (77 of 1712), a false slow corner that sent the fitted grip to 65 m/s2 (12-15 is what the cars have)
+    k = max(3, min(int(round(30.0 / max(float(np.linalg.norm(P[1] - P[0])), 1e-3))), len(P) // 20))
+    turn_left = np.einsum("ij,ij->i", np.roll(t, -k, 0) - np.roll(t, k, 0), left_of(t)) > 0
     sl = slope_rl[cKDTree(M).query(P)[1]]
     return np.where(turn_left, sl, -sl)
 
@@ -730,6 +747,170 @@ def measure_edges(R, Lv, g, hgt, walls=None, every=4, maxw=30.0, step=0.5):
     return (np.interp(st, idx, out[0], period=n), np.interp(st, idx, out[1], period=n))
 
 
+def round_tight(R, room_at, reach_m=40, margin=1.5, outer=2.2, cut=2.8, move_off=True):
+    """Corners of the racing line tighter than any of Heat 5's own, taken on the widest arc the road has (Long Beach's hairpin: 9 m
+    radius with 17 m of road outside; the AI cut 2.5 m inside it into the wall and the field stood behind). The least sharp line
+    over the corner and `reach_m` before and after it, `outer` from the wall outside, `margin` from the inside one and `cut` more in the corner itself. room_at(stations) -> ((left road, left
+    wall), (right road, right wall)). -> (metres to the left per station, [(station, radius before, after)]); a corner that gets
+    less than a fifth rounder stays as it was, unless its inside wall stands in the AI's way and no sharper line clears it."""
+    from scipy.interpolate import CubicSpline
+    from scipy.optimize import minimize
+    from ..geometry import signed_curvature
+
+    def bend(Q):
+        return signed_curvature(Q * np.array([1.0, 1.0, -1.0]), True, 3)
+    n = len(R)
+    off, done = np.zeros(n), []
+    k = bend(R)
+    hot = np.where(np.abs(k) > 1.0 / (TIGHTEST_STOCK + 0.5))[0]
+    if not len(hot):
+        return off, done
+    Lv = left_of(tangents(R))
+    for run in np.split(hot, np.where(np.diff(hot) > 80)[0] + 1):
+        a, b = run[0] - reach_m, run[-1] + reach_m
+        if a < 5 or b > n - 5 or b - a > 260:              # over the S/F line, or a whole twisty section: left alone
+            continue
+        ix = np.arange(a, b + 1)
+        (rl, wl), (rr, wr) = room_at(ix)
+        kk = k[ix]
+        near = np.array([np.abs(kk[max(0, j - 12):j + 13]).max() for j in range(len(ix))]) > 1 / 25.0
+        left = np.sign(k[run[np.argmax(np.abs(k[run]))]]) > 0       # turns left: the inside is on the left
+        scrapes = bool(((wl if left else wr)[near] < margin + cut - 0.5).any())         # the AI's cut ends in the inside wall
+        hi = np.minimum(rl - 1.0, wl - (margin + cut * near if left else outer))
+        lo = -np.minimum(rr - 1.0, wr - (outer if left else margin + cut * near))
+        mid = (hi + lo) / 2
+        lo, hi = np.where(hi - lo < 0.2, mid - 0.1, lo), np.where(hi - lo < 0.2, mid + 0.1, hi)
+        ends = np.minimum(np.arange(len(ix)), np.arange(len(ix))[::-1])
+        soft = np.clip(ends / 8.0, 0.02, 1.0)                       # leaves and joins the old line where it was
+        lo, hi = lo * soft - 0.01, hi * soft + 0.01
+        if not move_off:                                            # where the old line is closer to a wall than that, it may stay
+            lo, hi = np.minimum(lo, -0.01), np.maximum(hi, 0.01)
+        # the sideways move every 4 m, a smooth curve through them; what counts is the real bend of the moved line, the sharpest most
+        m = len(ix)
+        knots = np.unique(np.r_[np.arange(0, m, 4), m - 1])
+        lo_k, hi_k = lo[knots], hi[knots]
+        basis = CubicSpline(knots, np.eye(len(knots)), bc_type="clamped")(np.arange(m))
+        C_, N_ = R[ix][:, [0, 2]], Lv[ix][:, [0, 2]]
+
+        def cost(v):
+            q = C_ + N_ * (basis @ v)[:, None]
+            a_, b_ = q[1:-1] - q[:-2], q[2:] - q[1:-1]
+            la, lb = np.linalg.norm(a_, axis=1), np.linalg.norm(b_, axis=1)
+            turn = np.arctan2(a_[:, 0] * b_[:, 1] - a_[:, 1] * b_[:, 0], (a_ * b_).sum(1))
+            ds = np.maximum((la + lb) / 2, 0.05)
+            kq = np.convolve(turn, np.ones(5) / 5, "same") / np.maximum(np.convolve(ds, np.ones(5) / 5, "same"), 0.05)
+            return float(((kq * 12) ** 6 * ds).sum() + 1e-3 * (kq ** 2 * 144 * ds).sum())
+        best = min((minimize(cost, np.clip(v0, lo_k, hi_k), method="L-BFGS-B", bounds=list(zip(lo_k, hi_k)), options=dict(maxiter=150))
+                    for v0 in (np.zeros(len(knots)), (lo_k + hi_k) / 2)), key=lambda r: r.fun)
+        x = np.clip(basis @ best.x, lo, hi)
+        trial = off.copy()
+        trial[ix] = x
+        # inside its own hairpin's middle the stations would bunch up: judged on an even 1 m line
+        Q = resample(R + Lv * trial[:, None], 1.0)[0]
+        near_q = np.linalg.norm((Q[:, None] - R[run][None])[:, :, [0, 2]], axis=2).min(1) < 15.0
+        was, now = 1 / np.abs(k[run]).max(), 1 / max(np.abs(bend(Q)[near_q]).max(), 1e-6)
+        if now >= 1.2 * was or (scrapes and now >= 0.97 * was):
+            off = trial
+            done.append((int(run[np.argmax(np.abs(k[run]))]), was, now))
+    return off, done
+
+
+def line_speed(R, lat=15.0, top=85.0, acc=7.0, brake=13.0):
+    """A plain estimate of the speed on the racing line per 1 m station (m/s): what its bends allow, then braking and pulling away."""
+    from ..geometry import signed_curvature
+    k = np.abs(signed_curvature(R * np.array([1.0, 1.0, -1.0]), True, 6))
+    v2 = np.minimum(lat / np.maximum(k, 1e-6), top * top)
+    for _ in range(2):
+        for i in range(len(v2)):
+            v2[i] = min(v2[i], v2[i - 1] + 2 * acc)
+        for i in range(len(v2) - 1, -1, -1):
+            v2[i] = min(v2[i], v2[(i + 1) % len(v2)] + 2 * brake)
+    return np.sqrt(v2)
+
+
+def middle_pace(R, Lv, lefts, rights, v):
+    """The speed the bends of the lane's middle allow over the speed on the racing line, per station (1 = no slower)."""
+    from ..geometry import signed_curvature
+    M_ = R + Lv * ((lefts - rights) / 2)[:, None]
+    seg = np.maximum(np.linalg.norm(np.roll(M_, -1, 0) - M_, axis=1), 0.2)
+    k = np.abs(signed_curvature(M_ * np.array([1.0, 1.0, -1.0]), True, 5)) if seg.min() > 0.3 else None
+    if k is None:
+        from scipy.ndimage import gaussian_filter1d
+        x, z = (gaussian_filter1d(M_[:, c], 5, mode="wrap") for c in (0, 2))
+        dx, dz = np.gradient(x), np.gradient(z)
+        k = np.abs(dx * np.gradient(dz) - dz * np.gradient(dx)) / np.maximum((dx * dx + dz * dz) ** 1.5, 1e-6)
+    return np.sqrt(15.0 / np.maximum(k, 1e-6)) / v
+
+
+def calm_middle(R, Lv, lefts, rights, least=(0.93, 0.72), width=9.0):
+    """Heat 5's AI drives beside the racing line by the lane's middle, and brakes for its bends. A pit exit, a paved run-off or an escape
+    road measured as part of the track swings the middle several metres to the side and back: every car beside the line braked from 60 to
+    25 mph in the open at Fuji, and the field stood still. Heat 5's own road courses keep the middle good for 0.5 - 0.7 of the line's
+    speed, imports went down to 0.2. In slow corners more is needed (`least`: at 20 m/s and below, at 45 and above): a queue closes up there
+    until a car stands, and a car that stood waits most of a minute. The edges come in there, never out and no nearer together than `width` (or than they were).
+    -> (lefts, rights, metres calmed)"""
+    from scipy.ndimage import gaussian_filter1d, maximum_filter1d, minimum_filter1d
+    v = line_speed(R)
+    need = np.interp(v, [20.0, 45.0], least)
+    a, b = lefts.copy(), rights.copy()
+    for sig in (6.0, 10.0, 16.0, 24.0, 34.0, 46.0, 60.0):
+        bad = middle_pace(R, Lv, a, b, v) < need
+        if not bad.any():
+            break
+        w = gaussian_filter1d(maximum_filter1d(bad.astype(float), int(5 * sig) + 1, mode="wrap"), sig, mode="wrap")
+        new = []
+        for e, o in ((a, b), (b, a)):
+            calm = gaussian_filter1d(minimum_filter1d(e, int(4 * sig) + 1, mode="wrap"), sig, mode="wrap")
+            new.append(np.minimum(e, e * (1 - w) + calm * w))
+        lack = np.maximum(np.minimum(width, a + b) - new[0] - new[1], 0.0)
+        room = np.maximum(a - new[0], 0) + np.maximum(b - new[1], 0) + 1e-9
+        a, b = (n_ + np.maximum(e - n_, 0) * np.minimum(lack / room, 1.0) for n_, e in zip(new, (a, b)))
+    return a, b, int(((lefts - a > 0.3) | (rights - b > 0.3)).sum())
+
+
+def lane_width(lefts, rights, v, slow=12.0, fast=16.0):
+    """The lane no wider than Heat 5's own road courses have it (12 m in the corners, 16 m on straights): on the 16 m and more of an
+    airfield track the AI goes three abreast into a corner and one of them out of it backwards (Silverstone National: cars stood there in
+    every race, up to the whole field). The wider side gives. -> (lefts, rights)"""
+    from scipy.ndimage import gaussian_filter1d
+    over = np.maximum(lefts + rights - np.interp(v, [30.0, 60.0], [slow, fast]), 0.0)
+    out = []
+    for e, o in ((lefts, rights), (rights, lefts)):
+        n = np.where(e >= o, np.maximum(e - over, np.minimum(e, o)), e)
+        out.append(np.minimum(e, gaussian_filter1d(n, 5, mode="wrap")))
+    return out[0], out[1]
+
+
+def no_pocket(room, edge, other, k, tight=25.0, single=16.0, before=70, after=30):
+    """The lane on the inside of a tight corner (k > 0 there) must lead round it: before the corner it may only be a little wider than
+    at the corner itself. Long Beach has 15 m of road beside the line 20 m before its hairpin and 4 m at it; cars passing there ended
+    nose on against the end of the wall and all 24 stood behind them. -> (room, metres brought in)"""
+    n, new = len(room), room.copy()
+    have = np.minimum(room, edge)
+    at = np.where(k > 1.0 / single, np.minimum(have, 2.4), have)           # a hairpin is taken one behind the other, on the line
+    for i in np.where(k > 1.0 / tight)[0]:
+        new[i] = min(new[i], at[i])
+        d = np.arange(1, before + 1)
+        new[(i - d) % n] = np.minimum(new[(i - d) % n], at[i] + 0.3 + (0.1 * np.maximum(d - 40, 0) if k[i] > 1.0 / single else 0.06 * d))
+        d = np.arange(1, after + 1)
+        new[(i + d) % n] = np.minimum(new[(i + d) % n], at[i] + 0.3 + 0.2 * d)
+    new = np.minimum(room, np.maximum(new, 7.0 - other))                  # Heat 5 needs a lane: `other` = its other side
+    return new, int((np.minimum(new, edge) < have - 0.5).sum())
+
+
+def no_pinch(lefts, rights, least=4.4, longest=80, deepest=1.5):
+    """Short pinches of the measured track (a seam or a painted edge beside the line: Dover 3.6 m, Macau 3.6 m) opened to the lane Heat 5
+    needs, both sides alike. A long or much narrower one stays for the user
+    (Macau itself is 4.5 m wide for 85 m). -> (lefts, rights, metres opened)"""
+    from scipy.ndimage import gaussian_filter1d, maximum_filter1d
+    lack = np.maximum(least - lefts - rights, 0.0)
+    bad = lefts + rights < 4.0
+    if not bad.any() or not (bad.sum() <= longest and lack.max() <= deepest or bad.sum() <= 200 and lack.max() <= 0.9):
+        return lefts, rights, 0
+    add = np.maximum(gaussian_filter1d(maximum_filter1d(lack, 15, mode="wrap"), 3, mode="wrap"), lack)
+    return lefts + add / 2, rights + add / 2, int(bad.sum())
+
+
 # ------------------------------------------------------------------------------------------------ main
 def build(pr, did, out_dir, log=print):
     """The racing data; once more with gentler AI lanes when they make the pit lane count backwards: a quick sideways step of the centre
@@ -738,15 +919,26 @@ def build(pr, did, out_dir, log=print):
         return _build(pr, did, out_dir, log, 0)
     except DataError as e:
         if "lonidx goes in reverse" not in str(e):
-            raise
-        log("  the pit lane would count backwards beside these AI lanes: once more with lanes that narrow more gently")
-        try:
-            return _build(pr, did, out_dir, log, 1)
-        except DataError:
+            if not any(x in str(e) for x in ("narrower than", "track edges jump", "racing line kinks", "tighter than the track is wide")):
+                raise
+            log("  the wider line and lanes for tight corners don't fit this track: once more without them")
+            for gentle in (0, 1):                  # and with the gentler lanes when the pit lane then counts backwards
+                try:
+                    return _build(pr, did, out_dir, log, gentle, hairpins=False)
+                except DataError as e2:
+                    if "lonidx goes in reverse" not in str(e2):
+                        break
             raise e from None
+        log("  the pit lane would count backwards beside these AI lanes: once more with lanes that narrow more gently")
+        for how in (dict(gentle=1), dict(gentle=0, hairpins=False), dict(gentle=1, hairpins=False)):
+            try:
+                return _build(pr, did, out_dir, log, **how)
+            except DataError:
+                continue
+        raise e from None
 
 
-def _build(pr, did, out_dir, log, gentle):
+def _build(pr, did, out_dir, log, gentle, hairpins=True):
     d = pr.d
     fx = json.load(open(os.path.join(CAT.donor_dir(did), "facts.json")))
     meta = json.load(open(os.path.join(out_dir, "collision.json")))
@@ -781,6 +973,42 @@ def _build(pr, did, out_dir, log, gentle):
     lefts_p = np.interp(u, st0, lefts0, period=s0[-1])
     rights_p = np.interp(u, st0, rights0, period=s0[-1])
     spd = np.interp(u, st0, spd0, period=s0[-1])
+    if hairpins and (d.get("info") or {}).get("kind") == "road" and not (d.get("settings") or {}).get("taught_laps"):
+        from . import reach
+        solid_ = reach.Walls(col["wall_v"], col["wall_t"])
+
+        def room_at(ix):
+            """(left, right) at these stations: metres of drivable ground without a gap, and to the first wall"""
+            L_ = left_of(tangents(R))[ix]
+            for i in ix:                                        # the source's line may float: onto the road first
+                h = hgt(g_full, R[i], R[i, 1] + 1.0)
+                if h is not None:
+                    R[i, 1] = h
+            out_ = []
+            for s in (1.0, -1.0):
+                e = np.zeros(len(ix))
+                for j, i in enumerate(ix):
+                    y = R[i, 1]
+                    while e[j] < 14.0:
+                        q = R[i] + L_[j] * s * (e[j] + 0.5)
+                        h = hgt(g_drive, q, y + 0.6)
+                        if h is None or abs(h - y) > 0.35:
+                            break
+                        e[j], y = e[j] + 0.5, h
+                w = np.min([solid_.first(R[ix] + [0, h, 0], s * L_, 20.0) for h in (0.35, 0.8)], axis=0)
+                out_.append((e, np.minimum(w, 20.0)))
+            return out_
+        off, turns = round_tight(R, room_at)
+        if not turns:                                           # a narrow street: closer to the wall outside
+            off, turns = round_tight(R, room_at, outer=1.5, move_off=False)
+        if turns:
+            R2 = R + left_of(tangents(R)) * off[:, None]
+            lefts_p, rights_p = np.maximum(lefts_p - off, 0.5), np.maximum(rights_p + off, 0.5)
+            R, u, s0 = resample(R2, 1.0)
+            lefts_p, rights_p, spd = (np.interp(u, s0[:-1], x, period=s0[-1]) for x in (lefts_p, rights_p, spd))
+            for i, was, now in turns:
+                log(f"  racing line: wider through the tight corner {i} m from S/F, up to {np.abs(off).max():.1f} m, radius {was:.0f} -> {now:.0f} m "
+                    f"(Heat 5's own tightest corner has {TIGHTEST_STOCK:.0f} m; the AI cut it into the inside wall)")
     from ..geometry import ease_kinks
     for limit, most in ((20.0, 2.5), (28.0, 4.5)):           # real hairpins of 8 m radius (Mexico 1967) would move too far at 20
         eased, n_kink, far = ease_kinks(R, limit=limit, most=most)
@@ -813,6 +1041,30 @@ def _build(pr, did, out_dir, log, gentle):
     n_fix = int((fix_l | fix_r).sum())
     if n_fix:
         log(f"  track edges: {n_fix} of {lap_m} m taken from the measured racing surface (the editor's edges disagreed there)")
+    if (d.get("info") or {}).get("kind") != "road" and not (d.get("settings") or {}).get("taught_laps"):
+        from . import pace as pace_
+        el, er = (median_filter(e, 15, mode="wrap") for e in (lefts_raw, rights_raw))
+        el, er = (np.minimum(e, np.where(m_ > 1.0, m_, e)) for e, m_ in ((el, ml), (er, mr)))
+        tb = np.zeros(len(R))
+        for i in range(0, len(R), 5):
+            a, b = (hgt(g_full, R[i] + Lv[i] * s * 2.5, R[i][1] + 1.5) for s in (1.0, -1.0))
+            tb[i:i + 5] = (b - a) / 5.0 if a is not None and b is not None else 0.0
+        inside_left = np.einsum("ij,ij->", np.roll(T, -20, 0) - T, Lv) > 0
+        tb = gaussian_filter1d(tb if inside_left else -tb, 10, mode="wrap")
+        off = pace_.oval_arc(R, Lv, el, er)
+        A_ = R + Lv * off[:, None]
+        was, now = (pace_.lap_time(Q, pace_.oval_lap(Q, tb)) for Q in (R, A_))
+        if now < was * (1 - pace_.ARC_GAIN):
+            R = A_
+            lefts_raw, rights_raw = lefts_raw - off, rights_raw + off
+            for i in range(len(R)):
+                h = hgt(g_full, R[i], R[i][1] + 1.0)
+                if h is not None:
+                    R[i, 1] = h
+            T = tangents(R)
+            Lv = left_of(T)
+            log(f"  racing line: it pinches in the corners; made one steady arc each, inside the track edges (moved {np.abs(off).max():.1f} m at "
+                f"most, {np.abs(off).mean():.1f} m on average; {was:.1f} s -> {now:.1f} s a lap)")
     # AI step: line kept further from walls / edges, wobbles smoothed (aitune.py)
     from . import aitune
     tune = aitune.settings(d)
@@ -836,14 +1088,21 @@ def _build(pr, did, out_dir, log, gentle):
     def rooms():
         return reach.sides(solid, R, Lv, g_all.height)
     def cut_in():
-        # Heat 5's AI cuts inside its line in slow corners, the more the tighter (about 2 m at 20 m radius): that much more room there
+        # Heat 5's AI cuts inside its line in slow corners, the more the tighter (about 2 m at 20 m radius, up to
+        # 2.9 m in the hairpins of Long Beach and Macau, 9 m radius: the inside wall stopped it at 2 m): that much more room there
         k = signed_curvature(R * np.array([1.0, 1.0, -1.0]), True, 8)
-        return (gaussian_filter1d(maximum_filter1d(np.clip(AI_CUT * np.maximum(s * k, 0) - 0.3, 0, 2.0), 15, mode="wrap"), 5, mode="wrap")
+        return (gaussian_filter1d(maximum_filter1d(np.clip(AI_CUT * np.maximum(s * k, 0) - 0.3, 0, AI_CUT_MAX if hairpins else 2.0), 15, mode="wrap"), 5, mode="wrap")
                 for s in (1, -1))
     is_road = (d.get("info") or {}).get("kind") == "road"
     room_l, room_r = rooms()
     cut_l, cut_r = cut_in() if is_road else (0.0, 0.0)
     need = LINE_WALL_ROAD if (d.get("info") or {}).get("kind") == "road" else LINE_WALL_OVAL
+    if is_road:
+        end_l, end_r = wall_ends(room_l), wall_ends(room_r)
+        cut_l, cut_r = np.maximum(cut_l, end_l), np.maximum(cut_r, end_r)
+        n_e = int(((end_l > 0.5) | (end_r > 0.5)).sum())
+        if n_e:
+            log(f"  racing line: kept further from the end of a wall over {n_e} m (cars ran into it head on)")
     tight = np.minimum(room_l - cut_l, room_r - cut_r) < need
     if tight.any():
         near_l, near_r = (minimum_filter1d(np.minimum(x, 40.0), 9, mode="wrap") for x in (room_l - cut_l, room_r - cut_r))
@@ -867,6 +1126,14 @@ def _build(pr, did, out_dir, log, gentle):
     slow = np.clip((np.abs(k_s) - 1 / 120.0) / (1 / 40.0 - 1 / 120.0), 0, 1) * APEX_ROOM
     room_l = np.where(k_s > 0, np.maximum(room_l - slow, np.minimum(room_l, 1.6)), room_l)
     room_r = np.where(k_s < 0, np.maximum(room_r - slow, np.minimum(room_r, 1.6)), room_r)
+    if is_road:
+        room_l, room_r = (np.maximum(x - np.minimum(wall_ends(x), 1.2), np.minimum(x, 1.6)) for x in (room_l, room_r))
+    if is_road and hairpins:
+        room_l, n_a = no_pocket(room_l, lefts_raw, np.minimum(room_r, rights_raw), k_s)
+        room_r, n_b = no_pocket(room_r, rights_raw, np.minimum(room_l, lefts_raw), -k_s)
+        if n_a + n_b:
+            log(f"  lanes: brought in over {n_a + n_b} m before tight corners, where the inside led into a pocket behind the corner's own wall "
+                "(the AI passed into it and stood there)")
     lefts_raw, rights_raw = (np.minimum(e, np.maximum(x - 0.1, 0.5)) for e, x in ((lefts_raw, room_l), (rights_raw, room_r)))
     lefts, rights, chk, notes = centre_edges(R, Lv, lefts_raw, rights_raw)
     # a chicane block in the road takes the lane from 8 m to 1.5 m at once: as gently as it needs to not kink the centre line
@@ -894,6 +1161,24 @@ def _build(pr, did, out_dir, log, gentle):
                     "(they kinked Heat 5's centre line)")
                 lefts, rights, chk = two[0], two[1], chk2
                 break
+    road_l, road_r = lefts, rights           # the road itself: where the pit lane is on it does not change with the AI's lane
+    if is_road and hairpins:
+        from ..geometry import signed_curvature
+        # 11 m as on Heat 5's own road courses (11 - 14 m in the corners): two rows fit. 9 m squeezed the inside row against the lane's edge
+        # until it stood (Zandvoort's first corner: the whole field in 4 races of 6, none in 9 with 10.5 m and more). Street circuits with corners under 16 m,
+        # as tight as Heat 5's tightest, run better in single file (Long Beach, Macau; Montreal the same either way)
+        street = np.abs(signed_curvature(R * np.array([1.0, 1.0, -1.0]), True, 5)).max() > 1.0 / 16.0
+        narrower = lane_width(lefts, rights, line_speed(R))
+        a_, b_, calmed = calm_middle(R, Lv, *narrower, width=7.0 if street else 11.0)
+        calmed = max(calmed, int((lefts + rights - sum(narrower) > 0.5).sum()))
+        chk2 = centre_check(R, Lv, a_, b_)
+        if calmed and (chk["kink"].any() or not chk2["kink"].any()) and chk2["fold"].max() <= max(FOLD_MAX, chk["fold"].max()):
+            lefts, rights, chk = a_, b_, chk2
+            log(f"  lanes: the middle calmed over {calmed} m where run-off or a side road swung it about (the AI beside the racing line drives by "
+                "it and braked for bends that are not there)")
+    lefts, rights, thin = no_pinch(lefts, rights)
+    if thin:
+        log(f"  track edges: a pinch under 4 m over {thin} m opened to 4.4 m (Heat 5 needs a lane there)")
     n_out = int(((lefts > room_l + 0.05) | (rights > room_r + 0.05)).sum())
     if n_out:
         log(f"  WARNING: over {n_out} m the AI's lanes still reach past a wall: look at the track edges there (Racing line step)")
@@ -922,7 +1207,6 @@ def _build(pr, did, out_dir, log, gentle):
     # ---------------------------------------------------------------- ghosts
     cal = calibrate(did, log=log)
     bank = bank_along(R, center, fx["centre_first_left"])
-    vm, t_model = lap_model(R, (cal["a_lat"], cal["acc"], cal["brk"], cal["vmax"]), bank)
     # gearing ("proper gearing"): the base track's setups are geared for its own top speed; the final drive is scaled by
     # base top / this track's top (same model, no cap) so top gear runs out at the end of this track's longest straight like it does
     # on the base. Applied by H5TrackStudio.TrackAI.dll to the setups the game gives (player's base setup + AI), all series.
@@ -936,19 +1220,19 @@ def _build(pr, did, out_dir, log, gentle):
     if kind == "road":
         v_road = pace_.road_lap(R, bank)
         t_model = pace_.lap_time(R, v_road) / PORT_PACE
+    else:
+        v_oval = pace_.oval_lap(R, bank)
+        t_model = pace_.lap_time(R, v_oval)
     st = d.get("settings") or {}
     target = st.get("cup_lap_target") or st.get("line_lap_target")
     pace = float(st.get("ai_pace") or 1.0) * tune["speed"]
-    if cal["saturated"] and kind != "road":
-        t_model = max(t_model * cal["ratio"], len(R) / cal["v_avg"])
-        log(f"  {fx['display']} runs flat out: lap from the model ratio, capped at its own average ghost speed ({cal['v_avg'] * 2.237:.0f} mph)")
     cup = float(target) / tune["speed"] if target else t_model / max(pace, 0.5)
     seg = np.linalg.norm(np.diff(np.vstack([R, R[:1]]), axis=0), axis=1)
     taught = bool(st.get("taught_laps"))
     if taught and spd.max() > 5 and np.ptp(spd) > 1.0:
         use, shape = spd, "your laps"
     else:               # the project's speeds are the import's first guess (the editor has no way to change them)
-        use, shape = (v_road, "Heat 5's own road laps") if kind == "road" else (vm, "the base track's lap")
+        use, shape = (v_road, "Heat 5's own road laps") if kind == "road" else (v_oval, "Heat 5's own oval laps")
     v_cup = use * (float((seg / np.maximum((use + np.roll(use, -1)) / 2, 0.5)).sum()) / cup)
     if abs(tune["corner"] - 1.0) > 1e-3:
         # corner speed: the slow parts of the lap (1 = slowest corner, 0 = fastest straight) scaled, straights untouched
@@ -991,15 +1275,29 @@ def _build(pr, did, out_dir, log, gentle):
         raise DataError("no pit lane (Pit road step)")
     PL, s_pl, _ = resample(to_h5(pit["lane"], y_off), 1.0, closed=False)
     if pit.get("stalls"):
-        PL, cut = one_way_lane(PL, Mc, np.linalg.norm((C[0::2] - C[1::2])[:, [0, 2]], axis=1) / 2,
+        PL, cut = one_way_lane(PL, Mc, np.linalg.norm((C[0::2] - C[1::2])[:, [0, 2]], axis=1) / 2
+                               + np.maximum(np.maximum(road_l - lefts, road_r - rights), 0)[::4],
                                [to_h5(s_["p"], y_off) for s_ in pit["stalls"]])
         if cut:
             log(f"  pit lane: {' and '.join(cut)} left out: it counts as another part of the lap there (Heat 5 numbers the lane by the "
                 "nearest piece of track and stops at the loading screen when the numbers run backwards)")
-    PL, cut = trim_leads(PL, R, Lv, lefts, rights, [near(PL, to_h5(s_["p"], y_off)) for s_ in pit.get("stalls") or []])
+    PL, cut = trim_leads(PL, R, Lv, np.maximum(lefts, road_l), np.maximum(rights, road_r), [near(PL, to_h5(s_["p"], y_off)) for s_ in pit.get("stalls") or []])
     if cut:
         log(f"  pit lane: it lies on the racing road for longer than on any stock track, {' and '.join(cut)} left out (cars that pit slow "
             "down from its first point on)")
+    if is_road and hairpins:
+        def open_between(A, B):
+            v = B - A
+            w = np.linalg.norm(v, axis=1)
+            return np.min([solid.first(A + [0, h, 0], v / np.maximum(w, 1e-6)[:, None], 15.0) for h in (0.35, 0.8)], axis=0) > w
+        PL, cut = trim_hairpin(PL, R, [near(PL, to_h5(s_["p"], y_off)) for s_ in pit.get("stalls") or []], open_between)
+        if cut:
+            log(f"  pit lane: it runs beside the racing line through a tight corner, {' and '.join(cut)} left out (cars on their way to the "
+                "pits cut that corner into its wall and the field stood behind them)")
+    PL, off, _ = steady_lane(PL, Mc)
+    if off:
+        log(f"  pit lane: smoothed by up to {off:.1f} m where it looped back along the track (the game stops at the loading screen when the "
+            "lane's lap count runs backwards)")
     s_pl = np.r_[0, np.cumsum(np.linalg.norm(np.diff(PL, axis=0), axis=1))]
     for k in range(len(PL)):
         h = hgt(g_all, PL[k], PL[k][1] + 1.5)
@@ -1323,7 +1621,7 @@ def _build(pr, did, out_dir, log, gentle):
         # across the FIRST pass of the pit lane only (New Smyrna's lane runs round the whole infield: the far side must not count)
         t0 = hits[0][1]
         ts = [t for E in edges for (_, t) in seg_hits(E, a_try, b_try) if t <= t0 + 15.0 / 200.0]
-        length = max([t0] + ts) * 200.0 + 3.0
+        length = sf_span(max([t0] + ts) * 200.0, float(np.linalg.norm((b_far - a_end)[[0, 2]])), float(np.dot(dirsf, perp)))
         b_try = a_try + dirsf * length
         other = [k for k, _ in seg_hits(np.vstack([Mc, Mc[:1]]), a_try, b_try) if 3 <= k <= nC - 4]
         if other:
@@ -1459,7 +1757,7 @@ def _build(pr, did, out_dir, log, gentle):
             sf_a, sf_b = sfl + Lv[0] * 2.0, sfr - Lv[0] * 2.0
             if seg_hits(PM1, sf_a, sf_b):
                 sf_a, sf_b = sfl.copy(), sfr.copy()
-            drops = lonidx_drops(center, pitz1)
+            drops = lonidx_drops(center, pitz1) or game_drops(center, pitz1)
             if seg_hits(PM1, sf_a, sf_b):
                 why_not = "it still touches the S/F line"
             elif drops:
@@ -1524,6 +1822,13 @@ def _build(pr, did, out_dir, log, gentle):
     if d_flag > lapG / 2:
         d_flag -= lapG
     d_new = float(np.clip(d_flag * lap_m / lapG, -250.0, -40.0)) if d_flag < 0 else float(np.clip(d_flag * lap_m / lapG, 40.0, 250.0))
+    n_cars = min(len(chosen), 40)
+    if is_road:
+        d_abs, n_grid, back = grid_room(R, abs(d_new), n_cars)
+        if d_abs < abs(d_new) - 1 or n_grid < n_cars:
+            log(f"  start: the field lined up round the tight corner {back:.0f} m before the S/F line (cars stood in it before the green flag): "
+                f"flag {abs(d_new):.0f} -> {d_abs:.0f} m from the line" + (f", races here are capped to {n_grid} cars" if n_grid < n_cars else ""))
+            d_new, n_cars = math.copysign(d_abs, d_new), n_grid
     flag = R[int(round(d_new)) % len(R)] + [0, 0.3, 0]
 
     gp = dict(center=[p.tolist() for p in center], pit=[p.tolist() for p in pit_out], ghost=ghost, sf=sf, stalls=stalls, banners=banners,
@@ -1533,7 +1838,7 @@ def _build(pr, did, out_dir, log, gentle):
                           sf_line=sf_label, sf_wrap_gap_m=None if sf_gap is None else round(sf_gap, 2),
                           sf_wrap_window_m=None if window is None else [round(window[0], 2), round(window[1], 2)],
                           sf_pit_node=snap, pit_pairs_left_out=n_out,
-                          pit_m=round(float(s_pl[-1]), 1), field_max=len(chosen) if len(chosen) < n_st else 0, gear_scale=round(gear_scale, 4), base_lap_m=round(float(lapG), 1), base_cup_lap=round(float(base_lap), 3), cup_lap=round(cup, 2), model_lap=round(t_model, 2), flag_m=round(d_new, 1)),
+                          pit_m=round(float(s_pl[-1]), 1), field_max=n_cars if n_cars < min(n_st, 40) else 0, gear_scale=round(gear_scale, 4), base_lap_m=round(float(lapG), 1), base_cup_lap=round(float(base_lap), 3), cup_lap=round(cup, 2), model_lap=round(t_model, 2), flag_m=round(d_new, 1)),
               ai=tune,
               model=dict(a_lat=cal["a_lat"], vmax=cal["vmax"], acc=list(map(float, cal["acc"])), brk=list(map(float, cal["brk"]))))
     json.dump(gp, open(os.path.join(out_dir, "gameplay.json"), "w"))
@@ -1547,6 +1852,36 @@ def _build(pr, did, out_dir, log, gentle):
     except Exception as e:      # the picture is a convenience
         log(f"  (gameplay.png skipped: {e})")
     return gp
+
+
+GRID_ROW, GRID_FRONT = 12.0, 134.0       # m a row of two takes; m from the flag's distance to the front row (5.5 s at 55 mph pit speed)
+
+
+def grid_room(R, flag, cars, tight=18.0, least=40.0):
+    """Heat 5 lines the field up before the S/F line: the first row at the flag's distance + 5.5 s of pit speed, then 12 m a row. 40 cars on
+    a street circuit reach back round the last hairpin (Long Beach: 360 m before the line) and stand in it. -> (flag distance, cars
+    that fit, metres from the line back to the last tight corner)"""
+    k = np.abs(curvature(R))
+    at = np.where(k > 1.0 / tight)[0]
+    back = float(len(R) - at[-1]) if len(at) else 1e9
+    free = back - 10.0 - GRID_FRONT
+    rows = (cars + 1) // 2
+    flag = float(np.clip(free - rows * GRID_ROW, least, max(flag, least)))
+    return flag, max(min(cars, 2 * int((free - flag) // GRID_ROW)), min(MIN_FIELD, cars)), back
+
+
+def wall_ends(room, ahead=6, near=4.0, step=1.5, room_for=3.3):
+    """How much more than usual (m, every station) the line needs beside a wall that begins all at once next to it: cars run up to 2 m
+    beside the line and meet the end of the wall head on, not along its side (Nuerburgring sprint: the divider at the hairpin begins
+    2.3 m from the line, one car after another stopped dead against it and the field queued behind). room = to the first wall, 1 m."""
+    from scipy.ndimage import gaussian_filter1d, maximum_filter1d
+    r = np.minimum(np.where(np.isfinite(room), room, 40.0), 40.0)
+    then = np.roll(r, -ahead)
+    m = (r - then > step) & (then < near)
+    out = np.zeros(len(r))
+    out[np.where(m)[0]] = 1.0
+    out = np.roll(maximum_filter1d(out, 2 * ahead + 13, mode="wrap"), ahead // 2)
+    return np.clip(gaussian_filter1d(out, 5.0, mode="wrap") * 1.15, 0, 1) * (room_for - LINE_WALL_ROAD)
 
 
 def shape_offsets(R, Lv, lefts, rights, tune):
@@ -1638,6 +1973,35 @@ def one_way_lane(PL, Mc, chw, stalls, step=4.0, spare=40):
     return PL[lo:hi + 1], [f"{m} m at its {w}" for m, w in ((lo, "start"), (n - 1 - hi, "end")) if m]
 
 
+def steady_lane(PL, Mc, reach=70, most=7.0):
+    """The 1 m pit lane, smoothed where Heat 5 would find it running backwards along the lap (game_drops): pits outside a short track whose
+    lane loops away from it (Bowman Gray). -> (lane, metres it moved, drops left)"""
+    from scipy.ndimage import gaussian_filter1d
+    center = np.repeat(np.asarray(Mc, np.float64), 2, 0)
+    pairs = lambda Q: np.repeat(Q[::2], 2, 0)
+    drops = game_drops(center, pairs(PL))
+    if not drops or len(PL) < 40:
+        return PL, 0.0, drops
+    best = None
+    for sig in (4, 7, 10, 14, 19, 25, 32, 40):
+        w = np.zeros(len(PL))
+        for d in drops:
+            w = np.maximum(w, np.clip(1.6 - np.abs(np.arange(len(PL)) - d[0]) / reach, 0, 1))
+        w = np.minimum(w, np.clip(np.minimum(np.arange(len(PL)), np.arange(len(PL))[::-1]) / 30.0, 0, 1))[:, None]
+        Q = PL * (1 - w) + gaussian_filter1d(PL, sig, axis=0, mode="nearest") * w
+        off = float(np.linalg.norm((Q - PL)[:, [0, 2]], axis=1).max())
+        if off > most:
+            break
+        left = game_drops(center, pairs(Q))
+        if best is None or len(left) < len(best[2]):
+            best = (Q, off, left)
+        if not left:
+            break
+    if best is None or best[2]:
+        return PL, 0.0, drops
+    return resample(best[0], 1.0, closed=False)[0], best[1], []
+
+
 def trim_leads(PL, R, Lv, lefts, rights, at=(), most=165, keep=100):
     """The pit lane (1 m points) without the metres it shares with the racing road beyond `keep` before it leaves / after it joins.
     AC's pit_lane.ai often starts far up the straight (Gold Coast 350 m, Daytona's road course 297 m): Heat 5's AI drives pit speed
@@ -1662,6 +2026,29 @@ def trim_leads(PL, R, Lv, lefts, rights, at=(), most=165, keep=100):
     if n - 1 - b > most + 30:
         hi = b + keep
         cut.append(f"{n - hi} m at the exit")
+    return PL[lo:hi], cut
+
+
+def trim_hairpin(PL, R, at, open_between, tight=20.0, wide=12.0, keep=60):
+    """The pit lane (1 m points) without a tight corner it shares with the racing road before the stalls or after them. Heat 5 drives the
+    lane's own points from its first one on, and the source's hugs the inside: at Long Beach every car that pitted stopped at the end
+    of the hairpin's inside wall. `keep` m always stay before the first and after the last stall. open_between(A, B) -> no wall there."""
+    from scipy.spatial import cKDTree
+    from ..geometry import signed_curvature
+    if not len(at):
+        return PL, []
+    k = np.abs(signed_curvature(R * np.array([1.0, 1.0, -1.0]), True, 5))
+    d, j = cKDTree(R[:, [0, 2]]).query(PL[:, [0, 2]])
+    shared = np.where((k[j] > 1.0 / tight) & (d < wide))[0]
+    shared = shared[open_between(R[j[shared]], np.c_[PL[shared, 0], R[j[shared], 1], PL[shared, 2]])] if len(shared) else shared
+    lo, hi, cut = 0, len(PL), []
+    before, after = shared[shared < min(at) - keep - 12], shared[shared > max(at) + keep + 12]
+    if len(before):
+        lo = int(before[-1]) + 12
+        cut.append(f"{lo} m at the entry")
+    if len(after):
+        hi = int(after[0]) - 12
+        cut.append(f"{len(PL) - hi} m at the exit")
     return PL[lo:hi], cut
 
 

@@ -1,5 +1,46 @@
 # Changelog
 
+## 1.0.7
+
+Tested by building and racing more than 90 Assetto Corsa and NR2003 tracks, ovals and road courses, with 24 to 40 AI cars each in an offline
+simulator, most of them three times with different field sizes
+(**build a track again** to get the racing fixes, **import it again** for the import fixes).
+
+- **Fixed: a crash when the race loads** on some tracks whose pit lane runs beside the start / finish line ("pitlane lonidx seems to
+  go in reverse", found on a Kansas track).
+- **Ovals: the AI's speeds and lap times** now come from what Heat 5's own cars do on Heat 5's 23 ovals. On average the predicted lap
+  of those tracks is within 2%.
+- Ovals: a racing line that pinches in the corners is replaced by a steady arc when that is clearly faster.
+- **Street circuits: no more pile-ups at hairpins** (Long Beach, Macau). The AI line swings wide where the road has the room, the lanes
+  lead around the inside wall instead of into the pocket behind it, and the pit lane no longer starts before a hairpin it shares
+  with the track.
+- **Road courses: cars no longer brake for bends that are not there.** The AI drives beside the racing line by the middle of its lane; a
+  pit exit, paved run-off or side road used to swing that middle to the side (Fuji, Suzuka, Macau and others).
+- **Road courses raced with 40 cars: far fewer standing fields.** Lanes are as wide as on Heat 5's own road courses (Silverstone National,
+  Zandvoort), the line keeps more room from the end of a wall (Nuerburgring sprint) and the AI slows for a crest that would lift
+  the cars.
+- **Fixed: cars swerving into the infield at the green flag** on wide ovals whose pit road joins the track along the outside wall. The
+  start / finish line ended in the middle of the road there, so the inside row never crossed it (Illiana: most of the field stood;
+  now none).
+- **Fixed: every car left of the line thrown off the road under a footbridge** (Road America). A large bridge piece marked as ground
+  stayed in the collision when its middle lay beside the road.
+- **Tracks that cross over themselves** (Monza 1966): Heat 5 drives on one level only, so the bridge is open beside the upper racing line
+  where the road below passes, and nowhere else. The build log says so. A slow or spun car up there can drop to the lower road. A road
+  beside a lower pit lane or behind a retaining wall is not taken for a crossover.
+- **Street circuits: the start no longer lines up round a hairpin.** Where the starting field would reach back through a very tight
+  corner, the green flag point moves up to the line and the field is capped to the cars that fit (`max_cars`, Long Beach: 28).
+- **NR2003 tracks with all files loose and no .dat** import now (Auburndale).
+- **Safer unpacking of downloads:** a file name inside an archive can never be read as a command option by the unpacker.
+- **.7z downloads whose model files are marked as folders** unpack completely now (Chicago street course: its four biggest models
+  were missing, "no racing-surface collision").
+- **Fixed: another crash when the race loads,** on short tracks whose pit road loops round the outside (Bowman Gray).
+- **Launcher finds Windows PowerShell even when it's missing from PATH** (fixes "Could not start Windows PowerShell: The system
+  cannot find the file specified"). If your launcher shows that error it can't update itself: download this release again.
+- Very narrow old pit roads between two walls build now (Silverstone 1967).
+- Bumpy asphalt is no longer taken for gravel, and road meshes with misspelled names are recognised when the AI line runs on them.
+- Tracks with more materials than the base track has room for keep all their objects.
+- Something drawn over the road no longer stops the build when the build removes it from the collision itself.
+
 ## 1.0.6
 
 Tracks follow the H5 Core modder's guide more closely (**build a track again** to get this):

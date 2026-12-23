@@ -198,6 +198,10 @@ def build(pr, out_dir, log=print):
     if sets["wall"]:
         from . import walls
         sets["wall"] = [walls.clean(walls.not_loose(np.concatenate(sets["wall"]), line, log), log)]           # both sides, no flat tops
+        pit = pr.d.get("pit") or (pr.d.get("track") or {}).get("pit") or {}
+        if len(pit.get("lane") or []) > 3 and len(pit.get("stalls") or []) > 3:
+            sets["wall"] = [walls.open_pit_counter(sets["wall"][0], to_h5(np.asarray(pit["lane"], np.float64), y_off),
+                                                   to_h5(np.asarray([s["p"] for s in pit["stalls"]], np.float64), y_off), log)]
     out = {}
     for k, lst in sets.items():
         P = np.concatenate([x for x in lst if len(x)]) if any(len(x) for x in lst) else np.zeros((0, 3, 3))
@@ -264,14 +268,15 @@ def shrink_grass(out_dir, max_verts, log=print):
 
 
 OVER_GAP = 1.5          # a surface this far or more above drivable ground under it is overhead
+CROSS_GAP = 2.5         # a pass of the lap this far or more below a piece of road drives under it (less: a road beside a higher one)
 WALL_CLEAR = 1.8        # a wall piece whose lowest point is this high over the road below it hangs over the cars
 
 
 def _clear_overhead(pr, sets, y_off, log=print):
     """Takes out collision over the drivable road (road / kerbs / apron under it): ground pieces >= OVER_GAP above it (bridge decks,
     roofs, banners marked as ground) and wall pieces that don't come down to within WALL_CLEAR of it (banners, gantries, bridge
-    beams, overhanging walls). Only near the racing line / pit lane. A road piece the racing line itself runs on (a crossover) is
-    kept: Heat 5 drives one level only unless the track is built multi-level (reported)."""
+    beams, overhanging walls). Only near the racing line / pit lane. A road piece the racing line itself runs on is kept,
+    unless the lap itself passes below it (a crossover): there it is opened, as Heat 5 drives one level only (reported)."""
     from scipy.spatial import cKDTree
     lines = [np.asarray(pr.d["line"]["points"] or [], np.float64)]
     lane = ((pr.d.get("pit") or {}).get("lane")) or []
@@ -285,12 +290,34 @@ def _clear_overhead(pr, sets, y_off, log=print):
     g = Ground([(D.reshape(-1, 3), np.arange(len(D) * 3).reshape(-1, 3))], cell=4.0)
     tree = cKDTree(L[:, [0, 2]])
     multi = bool((pr.d.get("settings") or {}).get("h5_multilevel"))
-    removed, kept_cross = {}, 0
+    removed, kept_cross, gap_cross = {}, 0, 0
 
     def under(c):
         """height of drivable ground at least OVER_GAP below c (None if none)"""
         h = g.height(c[0], c[2], c[1] - OVER_GAP - 3.0)
         return h if h is not None and h <= c[1] - OVER_GAP else None
+
+    roof = {}
+
+    def roofed(q):
+        """drivable ground at least CROSS_GAP over line point q?"""
+        if q not in roof:
+            h = g.height(L[q, 0], L[q, 2])
+            roof[q] = h is not None and h >= L[q, 1] + CROSS_GAP
+        return roof[q]
+
+    def spots(t):
+        """points 2 m apart all over a triangle, its middle first: a footbridge can be one piece 20 m long whose middle lies beside the
+        road (Road America: it stayed, and every car left of the line was thrown off the road there)"""
+        m = int(np.clip(np.ceil(np.ptp(t[:, [0, 2]], axis=0).max() / 2.0), 1, 24))
+        if m < 2:
+            return t.mean(0)[None]
+        a, b = np.meshgrid(np.arange(m + 1), np.arange(m + 1), indexing="ij")
+        use = a + b <= m
+        a, b = a[use] / m, b[use] / m
+        q = np.outer(a, t[0]) + np.outer(b, t[1]) + np.outer(1 - a - b, t[2])
+        mid = t.mean(0)
+        return np.r_[mid[None], mid + (q - mid) * 0.98]
 
     for k in list(sets):
         if not sets[k]:
@@ -298,7 +325,11 @@ def _clear_overhead(pr, sets, y_off, log=print):
         P = np.concatenate(sets[k])
         c = P.mean(1)
         d, j = tree.query(c[:, [0, 2]])
-        cand = np.where((d < 40.0) & (P[..., 1].max(1) > L[j, 1] + 1.0))[0]     # near a line and above its height somewhere
+        # near a line and above the height of its NEAREST pass somewhere. At a crossover that leaves the deck pieces nearer to the upper
+        # pass alone: its cars keep the ground along their own line, and only the pieces nearer to the lower pass are opened. Opening
+        # every piece over the lower road (tried: the lowest pass within 12 m) made a hole right across the banking of Monza 1966 and
+        # 33 to 39 of 40 cars ended up on the road below; with this rule 2 / 1 / 4 short stops.
+        cand = np.where((d < 40.0) & (P[..., 1].max(1) > L[j, 1] + 1.0))[0]
         if not len(cand):
             continue
         drop = np.zeros(len(P), bool)
@@ -318,13 +349,27 @@ def _clear_overhead(pr, sets, y_off, log=print):
                         continue
                 drop[i] = True
             else:
-                h = under(c[i])
-                if h is None:
+                over = [q for q in spots(P[i]) if under(q) is not None]
+                if not over:
                     continue
-                if k in ("road", "berm", "apron") and d[i] < 10.0 and abs(c[i, 1] - L[j[i], 1]) < 1.5:
-                    if not multi:
-                        kept_cross += 1          # the racing line / pit lane runs up here: a road over a road
-                    continue
+                # every pass of the line there, not the nearest one from above (where a lap crosses itself the lower road can be the
+                # nearer one)
+                if k in ("road", "berm", "apron"):
+                    near = [(o, q) for o in over for q in tree.query_ball_point(o[[0, 2]], 10.0)]
+                    if any(abs(o[1] - L[q, 1]) < 1.5 for o, q in near):
+                        # the line runs up here: a road over a road. Heat 5 finds the ground from above, on one level: with the deck
+                        # in, every car on the road below loses the ground under the bridge (Monza 1966 with the deck kept: 26 of 40
+                        # cars stopped there on lap 1; with the gap: none, the banking is crossed at speed). So where the lap itself
+                        # passes below, the deck is open over that road, and only there.
+                        # "below" = that pass has road over it. A pit lane or another leg of the lap beside a retaining wall, with
+                        # the upper road's edge a hand's breadth over the lower ground, is no crossover: the road stays whole
+                        below = any(L[q, 1] < o[1] - CROSS_GAP and np.hypot(*(L[q, [0, 2]] - o[[0, 2]])) < 8.0 and roofed(q) for o, q in near)
+                        if below and not multi:
+                            gap_cross += 1
+                            drop[i] = True
+                        elif not multi:
+                            kept_cross += 1
+                        continue
                 drop[i] = True
         if drop.any():
             removed[k] = int(drop.sum())
@@ -332,6 +377,10 @@ def _clear_overhead(pr, sets, y_off, log=print):
     if removed:
         log("  over the road (bridges, banners, gantries): took out " + ", ".join(f"{v} {k}" for k, v in removed.items())
             + " collision triangles, so cars can't be thrown up or flipped there")
+    if gap_cross:
+        log(f"  WARNING: the lap crosses over itself. Heat 5 drives on one level only, so the bridge is open beside the upper racing line "
+            f"where the road below passes ({gap_cross} triangles): a car off the line up there, or a slow or spun one, can drop to the "
+            "lower road")
     if kept_cross and not multi:
         log(f"  WARNING: {kept_cross} road triangles over another road the line uses (a crossover): Heat 5 drives the upper level "
             "only unless the track is built multi-level")

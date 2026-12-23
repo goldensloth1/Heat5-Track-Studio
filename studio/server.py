@@ -533,7 +533,8 @@ def detect_source(path):
         except OSError:
             return None
         low = [n.lower() for n in names]
-        if any(n.endswith(".dat") for n in low) and ("track.ini" in low or any(n.endswith((".ptf", ".lp", ".cam")) for n in low)):
+        if ("track.ini" in low and any(n.endswith(".ptf") for n in low)) or \
+                any(n.endswith(".dat") for n in low) and ("track.ini" in low or any(n.endswith((".ptf", ".lp", ".cam")) for n in low)):
             name = os.path.basename(p)
             ini = next((n for n in names if n.lower() == "track.ini"), None)
             if ini:

@@ -15,7 +15,7 @@ import os
 
 import numpy as np
 
-from .common import Ground, SceneTree, XF_TYPES, lonidx_drops, seg_cross
+from .common import Ground, SceneTree, XF_TYPES, game_drops, lonidx_drops, seg_cross
 
 
 def verify(path, col_npz, multilevel=False, log=print):
@@ -79,6 +79,8 @@ def verify(path, col_npz, multilevel=False, log=print):
             problems.append(f"{path(gid)}: {nv} verts with 16-bit indices")
         if gos[gid]["m_Name"].startswith("TS_"):
             broken(md, path(gid))
+            if len(md.get("m_SubMeshes") or d["m_Materials"]) != len(d["m_Materials"]):
+                problems.append(f"{path(gid)}: {len(d['m_Materials'])} materials for {len(md['m_SubMeshes'])} mesh parts")
         for mm in d["m_Materials"]:
             if mm["m_PathID"] not in mats:
                 problems.append(f"{path(gid)}: missing material")
@@ -206,7 +208,7 @@ def verify(path, col_npz, multilevel=False, log=print):
         pz = np.array(lines["PitLine1"][:len(lines["PitLine1"]) // 2 * 2])
         if sf_line is not None and seg_cross((pz[0::2] + pz[1::2]) / 2, *sf_line) is None:
             # a pit lane inside one lap: the game checks the lonidx over the whole lane (physimpl FUN_180015d60)
-            if lonidx_drops(lines["Centerline"], pz):
+            if lonidx_drops(lines["Centerline"], pz) or game_drops(lines["Centerline"], pz):
                 problems.append("the pit lane is not crossed by the S/F line and does not stay inside one lap (Heat 5 would panic on "
                                 "load: 'pitlane lonidx seems to go in reverse')")
             else:

@@ -112,11 +112,16 @@ def map_surface(key, props):
         return "GRASS"
     if "SAND" in k or (p.get("dirt", 0) >= 0.8 and p.get("damping", 0) >= 0.1):
         return "SAND"
-    if any(w in k for w in ("GRAVEL", "GRV", "STONE")) or p.get("dirt", 0) >= 0.8 or p.get("bumps", 0) > 0.01:
+    if any(w in k for w in ("GRAVEL", "GRV", "STONE")) or p.get("dirt", 0) >= 0.8:
+        return "GRAVEL"
+    kerb = any(w in k for w in ("KERB", "CURB", "RUMBLE", "SAUSAGE")) or "kerb" in p.get("wav", "")
+    # bumpy = loose ground only when it also throws dirt or is off the track: aa_atlanta gives its worn ROAD a shake (SIN_HEIGHT 0.02,
+    # dirt 0, valid track), and the whole oval became gravel
+    if p.get("bumps", 0) > 0.01 and not kerb and (p.get("dirt", 0) > 0 or not p.get("valid", True)):
         return "GRAVEL"
     if "DIRT" in k or "SOIL" in k or "MUD" in k:
         return "DIRT"
-    if any(w in k for w in ("KERB", "CURB", "RUMBLE", "SAUSAGE")) or "kerb" in p.get("wav", "") or p.get("ffb", "NULL") not in ("NULL", "", "0"):
+    if kerb or p.get("ffb", "NULL") not in ("NULL", "", "0"):
         return "KERB"
     if p and not p.get("valid", True):
         return "APRON"

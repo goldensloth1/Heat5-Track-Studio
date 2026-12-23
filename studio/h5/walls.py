@@ -112,3 +112,57 @@ def not_loose(W, line, log=print):
         log(f"  loose things by the racing line: {int(out.sum())} small ones (tyre stacks, bollards, signs) are seen but not solid: "
             "Heat 5's AI can't drive around them")
     return W[~out[part]]
+
+
+def open_pit_counter(P, lane, stalls, log=print, need=7.7, reach=7.5):
+    """The walls (n, 3, 3) without the pit wall on the crew's side of the stalls, where pit road is a corridor too narrow for Heat 5: it
+    parks a car 1.5 m off the lane and wants its stall point 4 m further out, in front of any wall, so 6 m from the lane on that side and
+    room for a car on the other. Silverstone 1967's pit road is 6 m between two walls: 33 of 43 stalls would have held the car. The wall
+    stays to be seen, only its collision beside the stalls goes; cars never drive there. Wider pit roads are not touched."""
+    from .common import left_of, tangents
+    from .gamedata import resample
+    if not len(P) or len(lane) < 4 or len(stalls) < 4:
+        return P
+    PL = resample(lane, 1.0, closed=False)[0]
+    L = left_of(tangents(PL, closed=False))[:, [0, 2]]
+    L = L / np.maximum(np.linalg.norm(L, axis=1, keepdims=True), 1e-9)
+    from scipy.spatial import cKDTree
+    kd = cKDTree(PL[:, [0, 2]])
+    j = kd.query(stalls[:, [0, 2]])[1]
+    lat = ((stalls[:, [0, 2]] - PL[j][:, [0, 2]]) * L[j]).sum(1)
+    side = 1.0 if np.median(lat) > 0 else -1.0
+    a, b = max(int(j.min()) - 8, 0), min(int(j.max()) + 20, len(PL) - 1)
+    lo, hi = P.min(1), P.max(1)
+    box = PL[a:b + 1]
+    near = ((hi[:, 0] > box[:, 0].min() - 15) & (lo[:, 0] < box[:, 0].max() + 15) & (hi[:, 2] > box[:, 2].min() - 15)
+            & (lo[:, 2] < box[:, 2].max() + 15))
+    if not near.any():
+        return P
+    T = P[near]
+    for _ in range(12):                                          # pieces no longer than 3 m, so a wall of 200 m can end beside the stalls
+        e = np.linalg.norm(T - np.roll(T, -1, axis=1), axis=2)
+        big = e.max(1) > 3.0
+        if not big.any() or len(T) > 400000:
+            break
+        B, k = T[big], e[big].argmax(1)
+        r = np.arange(len(B))
+        p, q, s = B[r, k], B[r, (k + 1) % 3], B[r, (k + 2) % 3]
+        m = (p + q) / 2
+        T = np.concatenate([T[~big], np.stack([p, m, s], 1), np.stack([m, q, s], 1)])
+    c = T.mean(1)
+    i = kd.query(c[:, [0, 2]])[1]
+    d = ((c[:, [0, 2]] - PL[i][:, [0, 2]]) * L[i]).sum(1) * side
+    tall = (T[:, :, 1].max(1) > PL[i, 1] + 0.25) & (T[:, :, 1].min(1) < PL[i, 1] + 2.0)
+    use = (i >= a) & (i <= b) & tall
+    crew, other = np.full(len(PL), 99.0), np.full(len(PL), 99.0)
+    np.minimum.at(crew, i[use & (d > 0.5)], d[use & (d > 0.5)])
+    np.minimum.at(other, i[use & (d < -0.5)], -d[use & (d < -0.5)])
+    from scipy.ndimage import minimum_filter1d
+    crew, other = minimum_filter1d(crew, 7), minimum_filter1d(other, 7)
+    tight = (crew + other < need) & (crew < 6.0)
+    if tight[j].mean() < 0.3:
+        return P
+    drop = (i >= a) & (i <= b) & (d > 0.5) & (d < reach)
+    log(f"  pit road is only {np.median((crew + other)[j][tight[j]]):.1f} m between its walls: the wall on the crew's side of the stalls no longer "
+        f"stops cars over {b - a} m (Heat 5 needs 6 m there; it is still drawn)")
+    return np.concatenate([P[~near], T[~drop]])

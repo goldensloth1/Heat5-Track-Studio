@@ -103,6 +103,38 @@ def _bsdtar(path, dest, log):
     r = subprocess.run([BSDTAR, "-xf", path, "-C", dest], capture_output=True, creationflags=flags)
     if r.returncode != 0:
         raise ArchiveError("could not unpack the archive: " + r.stderr.decode("utf-8", "replace").strip()[:300])
+    _files_marked_as_folders(path, dest, names, log, flags)
+
+
+def _files_marked_as_folders(path, dest, names, log, flags=0):
+    """Some .7z files carry a folder mark on real files (Chicago street course: its four biggest models). Windows' tar then makes an empty
+    folder and drops the data, though it still reads it when asked for the file by name."""
+    r = subprocess.run([BSDTAR, "-tvf", path], capture_output=True, creationflags=flags)
+    rows = [x for x in r.stdout.decode("utf-8", "replace").splitlines() if x.strip()]
+    if r.returncode != 0 or len(rows) != len(names):
+        return
+    for row, n in zip(rows, names):
+        f = row.split(None, 5)
+        if not row.startswith("d") or len(f) < 6 or not f[4].isdigit() or int(f[4]) == 0:
+            continue
+        size, out = int(f[4]), os.path.join(dest, *[x for x in n.replace("\\", "/").split("/") if x not in ("", ".")])
+        if size > MAX_BYTES or not _inside(dest, out) or not os.path.isdir(out) or os.listdir(out):
+            continue
+        # the name goes to tar as an argument: never one it could read as an option ("--" ends its options, and a name that begins
+        # with a dash is left alone), and never the target folder itself
+        pat = re.sub(r"[\[\]*?\\]", "?", n)
+        if pat.startswith("-") or os.path.normcase(os.path.realpath(out)) == os.path.normcase(os.path.realpath(dest)):
+            continue
+        tmp = out + ".part"
+        with open(tmp, "wb") as fh:
+            subprocess.run([BSDTAR, "-xOf", path, "--", pat], stdout=fh, stderr=subprocess.DEVNULL, creationflags=flags)
+        if os.path.getsize(tmp) != size:
+            os.remove(tmp)
+            log(f"  {n}: marked as a folder in the archive and could not be read as a file")
+            continue
+        os.rmdir(out)
+        os.replace(tmp, out)
+        log(f"  {n}: a file marked as a folder in the archive, read as a file ({size / 1024 ** 2:.0f} MB)")
 
 
 def _verify(dest):
