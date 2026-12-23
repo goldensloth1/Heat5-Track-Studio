@@ -17,7 +17,10 @@ import os
 import re
 import shutil
 import time
+import unicodedata
 import zipfile
+
+from ..core import fsutil
 
 TRACKS_REL = ("NASCARHeat5_Data", "StreamingAssets", "PC", "AssetBundles", "Tracks")
 PLUGIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "plugin", "H5TrackStudio.TrackAI.dll")
@@ -64,8 +67,10 @@ def check(sab, ui_dir):
 
 
 def mod_name(kv, fallback):
-    """Folder name the user sees in Mods\\: the track's name, Windows-safe."""
+    """Folder name the user sees in Mods\\: the track's name, Windows-safe and in plain letters (the game's old runtime and the
+    zip tools can trip over others: "SPEEDWAY(R)", "Nürburgring" -> "Nurburgring")."""
     n = kv.get("full_name") or kv.get("name") or fallback
+    n = unicodedata.normalize("NFKD", re.sub("[®™©℠]", "", n)).encode("ascii", "ignore").decode()
     n = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', " ", n)
     n = re.sub(r"\s+", " ", n).strip(" .") or fallback
     return n[:60]
@@ -184,20 +189,26 @@ Notes
             z.write(p, f"{name}/{rel}", zipfile.ZIP_STORED if p.endswith((".sab", ".dll", ".png")) else zipfile.ZIP_DEFLATED)
         z.writestr(f"{name}/README.txt", readme.replace("\n", "\r\n"), zipfile.ZIP_DEFLATED)
         z.writestr(f"{name}/manifest.json", json.dumps(manifest, indent=1), zipfile.ZIP_DEFLATED)
-    os.replace(ztmp, zp)
+    fsutil.replace(ztmp, zp)
     # earlier builds of this track: a zip under an older name (the track was renamed) or a folder from before 2026-12-22
     for old in find_built(out_dir, tid):
         if old["zip"] and os.path.normcase(old["zip"]) == os.path.normcase(zp):
             continue
         what = old["zip"] or old["folder"]
         log(f"  removing the earlier build {os.path.basename(what)}")
-        if old["zip"]:
-            os.remove(old["zip"])
-            if os.path.isdir(old["zip"][:-4]) and _ours(old["zip"][:-4]):
-                shutil.rmtree(old["zip"][:-4])
-        else:
-            shutil.rmtree(old["folder"])
+        try:
+            if old["zip"]:
+                os.remove(old["zip"])
+                if os.path.isdir(old["zip"][:-4]) and _ours(old["zip"][:-4]):
+                    shutil.rmtree(old["zip"][:-4])
+            else:
+                shutil.rmtree(old["folder"])
+        except OSError as e:                                         # the new zip is already there: an old one in use is only a note
+            log(f"  note: couldn't remove it ({e.strerror or e}): delete it yourself, it is the old build")
     if os.path.isdir(os.path.join(out_dir, name)) and _ours(os.path.join(out_dir, name)):
-        shutil.rmtree(os.path.join(out_dir, name))                   # the old folder that sat next to this zip
+        try:
+            shutil.rmtree(os.path.join(out_dir, name))               # the old folder that sat next to this zip
+        except OSError as e:
+            log(f"  note: couldn't remove the old folder {name} ({e.strerror or e}): delete it yourself")
     log(f"  mod zip: {zp} ({os.path.getsize(zp) / 1e6:.1f} MB): add it in the Heat 5 Mod Manager (Mods Folder... > Add zip)")
     return {"folder": None, "zip": zp, "name": name, "track_id": tid, "ai_plugin": bool(ai_lines)}

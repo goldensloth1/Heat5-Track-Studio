@@ -103,6 +103,7 @@ class _Reader:
         self.o = 0
         self.objs = {}
         self.classes = {}
+        self.stack = []                       # the objects being read (for the error message)
 
     # primitives
     def u8(self):
@@ -194,8 +195,19 @@ class _Reader:
             raise ParseError(f"no reader for class {cls!r} (object {oid} at {start:#x})")
         node = Node(cls, oid, start)
         self.objs[oid] = node
+        self.stack.append(node)
         fn(self, node.f)
+        self.stack.pop()
         return node
+
+    def where(self):
+        """What was being read when it failed: enough in a screenshot of the message to see which layout is new."""
+        out = []
+        for n in self.stack[-2:]:
+            small = {k: v for k, v in n.f.items() if isinstance(v, (int, float, str)) or (isinstance(v, tuple) and len(v) < 9)}
+            out.append(f"{n.cls} at {n.offset:#x} {small}")
+        a = max(0, self.o - 32)
+        return "; ".join(out) + f"; bytes {a:#x}: {self.d[a:a + 64].hex(' ', 4)}"
 
 
 _READERS = {}
@@ -414,7 +426,7 @@ def _rd_trackdetail(r, f):
     _base(r, f)
     f["detail_flags"] = r.u32()
     f["appearance"] = r.obj()
-    # (height?, dlat start, dlat width, dlong length, dlong start) - see TrackGeometry.details
+    # (dlong, dlat of the centre, size x, size y, world heading) - see _detail_mesh
     f["params"] = r.f64(5)
     f["u"] = r.darr()
     f["v"] = r.darr()
@@ -591,23 +603,22 @@ def _rd_wsection(r, f):
     f["flags"] = r.u32()                      # bit0: body towards +dlat, bit1: towards -dlat
     f["unk_h"] = (r.u32(), r.u32(), r.u32())
     faces = []
-    # face slots. One layer: front, top, back, then the two end caps (Detroit: all walls). A wall of L layers (unk_h[0];
-    # Pyongyang's 1.4 m concrete wall has 3) stores front / top / back per layer with a 16-byte block (2 doubles, e.g.
-    # 0.0 / 0.113: layer offsets) between layers, then the caps: 3L + 2 slots.
-    layers = max(1, f["unk_h"][0])
-    f["layer_params"] = []
+    # a wall is one or more SECTIONS along its length (unk_h[0]).  Each: front, top, back, start cap, end cap (a cap is often
+    # null), then - except after the last - f64: the fraction of the wall's length where the next section starts.
+    # Proof: BullRing's texture runs 201.0 -> 208.4 -> 241.6 and the number is 0.1807; BBMC Daytona 2020 has a cap in the
+    # middle (a SAFER barrier ends there), which broke the old reading "two caps after the last section" (1.0.0 - 1.0.3).
+    f["splits"] = []
 
     def slot():
         app = r.obj()
         r.tc_ctx = "wall"
         faces.append((app, r.obj() if _textured(app) else None))
-    for li in range(layers):
-        for _ in range(3):
+    n = max(1, f["unk_h"][0])
+    for k in range(n):
+        for _ in range(5):
             slot()
-        if li < layers - 1:
-            f["layer_params"].append(r.f64(2))
-    for _ in range(2):
-        slot()
+        if k < n - 1:
+            f["splits"].append(r.f64())
     f["faces"] = faces
 
 
@@ -620,7 +631,9 @@ def parse(data):
     try:
         root = r.obj()
     except (struct.error, IndexError) as e:
-        raise ParseError(f"ran out of data at {r.o:#x}: {e}") from None
+        raise ParseError(f"ran out of data at {r.o:#x}: {e} | {r.where()}") from None
+    except ParseError as e:
+        raise ParseError(f"{e} | {r.where()}") from None
     rest = r.d[r.o:]
     if len(rest) > 16 or any(rest):          # newer tools end .3do files with 1 - 8 zero bytes (Pyongyang: all 90 models)
         raise ParseError(f"parse stopped at {r.o:#x} of {len(r.d):#x}")
@@ -930,10 +943,15 @@ class Centerline:
             z[m] = self.seg_height(i, t[m], dlat[m])
         return z
 
-    def locate_xy(self, x, y):
-        """World (x, y) -> (dlong, dlat) on the nearest segment (scalar)."""
+    def locate_xy(self, x, y, near=None, reach=100.0):
+        """World (x, y) -> (dlong, dlat) on the nearest segment (scalar).  near: only segments within `reach` metres of that
+        dlong (a point in the infield can be as close to the other side of the track)."""
         best = None
         for s in self.segs:
+            if near is not None:
+                gap = (s["s0"] + s["length"] / 2 - near + self.length / 2) % self.length - self.length / 2
+                if abs(gap) > s["length"] / 2 + reach:
+                    continue
             if s["sgn"] == 0.0:
                 c, sn = math.cos(s["h0"]), math.sin(s["h0"])
                 dx, dy = x - s["x0"], y - s["y0"]
@@ -1068,10 +1086,12 @@ def _strip_mesh(cl, i, ts, a, b, corners_uv):
     return P, UV, tri.astype(np.uint32)
 
 
-def _patch(cl, seg, ts, s_func, z_func, corners_uv, uv_order):
+def _patch(cl, seg, ts, s_func, z_func, corners_uv, uv_order, tuv=None):
     """Grid over (t along segment) x (2 cross positions).  s_func(t)->(s0, s1) lateral or height
-    pair, returns positions (rows*2,3), uvs, indices."""
+    pair, returns positions (rows*2,3), uvs, indices.  tuv: where each row lies between the picture's own two ends
+    (a wall section covers only part of the segment); default ts."""
     rows = len(ts)
+    tuv = ts if tuv is None else tuv
     d = seg["s0"] + ts * seg["length"]
     x, y, h = cl._seg_point(seg, ts * seg["length"])
     pts, uvs = [], []
@@ -1083,7 +1103,7 @@ def _patch(cl, seg, ts, s_func, z_func, corners_uv, uv_order):
             c = corners_uv
             # corner order (cross, along): uv_order maps index -> (side, t-end)
             q = {uv_order[i]: c[i] for i in range(4)}
-            a = q[(side, 0)] + (q[(side, 1)] - q[(side, 0)]) * ts[:, None]
+            a = q[(side, 0)] + (q[(side, 1)] - q[(side, 0)]) * tuv[:, None]
             uvs.append(a)
     P = np.concatenate(pts)
     UV = np.concatenate(uvs) if uvs else None
@@ -1094,8 +1114,10 @@ def _patch(cl, seg, ts, s_func, z_func, corners_uv, uv_order):
     return P, UV, np.array(tri, np.uint32).reshape(-1, 3), d
 
 
-_F_UV_ORDER = [(0, 0), (0, 1), (1, 1), (1, 0)]      # TextureCoords corner order for F strips
-_W_UV_ORDER = [(0, 0), (1, 0), (1, 1), (0, 1)]      # walls: (bottom,start),(top,start),(top,end),(bottom,end)
+# TextureCoords corner order of floor strips and wall fronts / backs / tops: (inner or bottom, start), (same, end),
+# (outer or top, end), (same, start).  u runs along the track: u difference / length = 1 / (scale x picture width) on every
+# wall of seven tracks.  (Until 1.0.3 fronts and backs were read a quarter turn off, which smeared walls and fences.)
+_F_UV_ORDER = [(0, 0), (0, 1), (1, 1), (1, 0)]
 
 
 def _fix_winding_up(P, I):
@@ -1152,8 +1174,9 @@ def load_ptf(data):
                 continue
             walls.extend(_wall_meshes(cl, s, ts, j, w))
 
-    for k, dnode in enumerate(root.f["details"]):
-        details.extend(_detail_mesh(cl, k, dnode))
+    dn = [d for d in root.f["details"] if d is not None]
+    for k, (dnode, lv) in enumerate(zip(dn, _detail_levels(cl, dn))):
+        details.extend(_detail_mesh(cl, k, dnode, lv))
 
     tsos = []
     for ref in root.f["tsos"]:
@@ -1200,29 +1223,28 @@ def _wall_meshes(cl, s, ts, j, w):
 
     out = []
     faces = w.f["faces"]
-    nl = max(1, (len(faces) - 2) // 3)        # layers: 3 faces each, then the 2 caps
+    ends = [0.0, *(float(x) for x in w.f["splits"]), 1.0]      # the wall's sections along its length, 5 faces each
+    ns = len(ends) - 1
     for fi, (app, tc) in enumerate(faces):
         if app is None:
             continue
-        if fi >= 3 * nl:
-            name, li = ("start", "end")[fi - 3 * nl], nl - 1
-        else:
-            name, li = ("front", "top", "back")[fi % 3], fi // 3
-        if name == "top" and li < nl - 1:
-            continue                          # inner layers' tops are hidden inside the wall
+        name, li = ("front", "top", "back", "start", "end")[fi % 5], fi // 5
+        a, b = ends[li], ends[li + 1]
+        if not b > a:
+            continue                          # empty section
+        st = np.concatenate([[a], ts[(ts > a + 1e-6) & (ts < b - 1e-6)], [b]])
+        tuv = (st - a) / (b - a)
+        tag = "" if ns == 1 else str(li)
         cuv = _corner_uv(tc)
         if name in ("front", "back"):
             outer = name == "back"
-            # a multi-layer wall (Pyongyang): layer li drawn as the li-th band of the height (layer shapes not decoded)
-            P, UV, I, _ = _patch(cl, s, ts, lambda t, sd, o=outer: lat(t, o),
-                                 lambda t, sd, o=outer, li=li: ground(t, lat(t, o)) + hgt(t) * ((li + 1) if sd else li) / nl,
-                                 cuv, _W_UV_ORDER)
-            name = name if nl == 1 else f"{name}{li}"
+            P, UV, I, _ = _patch(cl, s, st, lambda t, sd, o=outer: lat(t, o),
+                                 lambda t, sd, o=outer: ground(t, lat(t, o)) + (hgt(t) if sd else 0.0), cuv, _F_UV_ORDER, tuv)
         elif name == "top":
-            P, UV, I, _ = _patch(cl, s, ts, lambda t, sd: lat(t, sd == 1),
-                                 lambda t, sd: ground(t, lat(t, sd == 1)) + hgt(t), cuv, _F_UV_ORDER)
+            P, UV, I, _ = _patch(cl, s, st, lambda t, sd: lat(t, sd == 1),
+                                 lambda t, sd: ground(t, lat(t, sd == 1)) + hgt(t), cuv, _F_UV_ORDER, tuv)
         else:
-            t = 0.0 if name == "start" else 1.0
+            t = a if name == "start" else b
             tt = np.array([t])
             x, y, hh = cl._seg_point(s, tt * seglen)
             pts = []
@@ -1236,24 +1258,58 @@ def _wall_meshes(cl, s, ts, j, w):
             UV = None
             if cuv is not None:
                 UV = np.array([cuv[0], cuv[1], cuv[3], cuv[2]])
-        out.append(dict(name=f"seg{s['index']:03d}_w{j}_{name}", segment=s["index"],
+        out.append(dict(name=f"seg{s['index']:03d}_w{j}_{name}{tag}", segment=s["index"],
                         wall_type="fence" if fence else "wall", face=name, texture=_tex_name(app),
                         positions=P.astype(np.float32), uvs=None if UV is None else UV.astype(np.float32),
                         indices=np.asarray(I, np.uint32), flags=w.f["flags"]))
     return out
 
 
-def _detail_mesh(cl, k, dnode):
-    """TrackDetail decal.  params = (p0, dlat start, dlat width, dlong length, dlong start):
-    the UVs (u = width/16) and the four start/finish-line pieces fit this reading; p0 (0.1) is
-    probably a draw/height offset."""
-    p = dnode.f["params"]
-    lat0, wid, dlen, d0 = p[1], p[2], p[3], p[4]
-    dl = np.array([d0, d0, d0 + dlen, d0 + dlen])
-    la = np.array([lat0, lat0 + wid, lat0 + wid, lat0])
-    P = cl.dlong_dlat_to_xyz(dl, la, 0.01)
+def _detail_mesh(cl, k, dnode, level=0):
+    """TrackDetail decal: a flat picture laid on the ground.  params = (dlong, dlat of its CENTRE, size along its own x axis,
+    size along its own y axis, world heading of that x axis); corners (-x -y), (+x -y), (+x +y), (-x +y) with u 0 1 1 0, v 1 1 0 0.
+    Checked on five tracks (2026-12-23): Detroit's angled start line stands 90.0 deg to the track, Pyongyang's flags follow the
+    corners.  (Until 1.0.3 the heading was read as the dlong, which piled every decal up beside the start line.)
+    level: how many earlier decals it lies on (a few mm each, so stacked paint does not flicker)."""
+    dlong, dlat, sx, sy, yaw = dnode.f["params"]
+    if not (np.isfinite(dnode.f["params"]).all() and sx > 0 and sy > 0):
+        return []
+    x0, y0 = cl.dlong_dlat_to_xyz(dlong, dlat)[0, :2]
+    nx, ny = (int(np.clip(math.ceil(s / 2.5), 1, 40)) for s in (sx, sy))      # follows banking and bumps
+    a, b = np.meshgrid(np.linspace(0, 1, nx + 1), np.linspace(0, 1, ny + 1))
+    a, b = a.ravel(), b.ravel()
+    lx, ly = (a - 0.5) * sx, (b - 0.5) * sy
+    c, s = math.cos(yaw), math.sin(yaw)
+    X, Y = x0 + lx * c - ly * s, y0 + lx * s + ly * c
+    dd = np.array([cl.locate_xy(x, y, near=dlong, reach=max(60.0, sx + sy)) for x, y in zip(X, Y)])
+    Z = cl.height(dd[:, 0], dd[:, 1]) + 0.01 + 0.004 * level
+    P = np.stack([X, Y, Z], 1)
     u, v = dnode.f["u"], dnode.f["v"]
-    UV = np.stack([u, v], 1) if len(u) == 4 and len(v) == 4 else None
-    I = _fix_winding_up(P, np.array([(0, 1, 2), (0, 2, 3)], np.uint32))
+    UV = None
+    if len(u) == 4 and len(v) == 4:
+        q = np.stack([u, v], 1)
+        w = np.stack([(1 - a) * (1 - b), a * (1 - b), a * b, (1 - a) * b], 1)
+        UV = w @ q
+    r_, c_ = np.meshgrid(np.arange(ny), np.arange(nx), indexing="ij")
+    p00 = (r_ * (nx + 1) + c_).ravel()
+    I = np.concatenate([np.stack([p00, p00 + 1, p00 + nx + 2], 1), np.stack([p00, p00 + nx + 2, p00 + nx + 1], 1)])
+    I = _fix_winding_up(P, I.astype(np.uint32))
     return [dict(name=f"detail{k}", texture=_tex_name(dnode.f["appearance"]), positions=P.astype(np.float32),
                  uvs=None if UV is None else UV.astype(np.float32), indices=I)]
+
+
+def _detail_levels(cl, nodes):
+    """How many earlier decals each one overlaps (by their round outlines)."""
+    out, seen = [], []
+    for n in nodes:
+        dlong, dlat, sx, sy, _ = n.f["params"]
+        if not np.isfinite(n.f["params"]).all():
+            out.append(0)
+            continue
+        x, y = cl.dlong_dlat_to_xyz(dlong, dlat)[0, :2]
+        big, small = max(sx, sy) / 2, min(sx, sy) / 2
+        lv = max([l + 1 for (x1, y1, b1, s1, l) in seen if math.hypot(x - x1, y - y1) < min(big + s1, small + b1)] or [0])
+        lv = min(lv, 5)
+        seen.append((x, y, big, small, lv))
+        out.append(lv)
+    return out

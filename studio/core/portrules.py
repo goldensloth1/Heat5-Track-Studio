@@ -391,10 +391,40 @@ def _zone(tr, key):
     return ((tr.get("surfaces") or {}).get(key) or {}).get("zone")
 
 
+def surface_below(q, tris, lo=2.0, hi=9.0):
+    """For each point (x, y, z): does one of the triangles (n, 3, 3) lie lo..hi metres straight below it?"""
+    out = np.zeros(len(q), bool)
+    if not len(q) or not len(tris):
+        return out
+    order = np.argsort(q[:, 0])
+    qs = q[order]
+    a, b = tris.min(1), tris.max(1)
+    i0, i1 = np.searchsorted(qs[:, 0], a[:, 0]), np.searchsorted(qs[:, 0], b[:, 0], "right")
+    use = np.where((i1 > i0) & (b[:, 2] >= qs[:, 2].min()) & (a[:, 2] <= qs[:, 2].max()))[0]
+    for part in np.array_split(use, max(1, int((i1 - i0)[use].sum() // 3_000_000) + 1)):
+        cnt = (i1 - i0)[part]
+        if not cnt.sum():
+            continue
+        t = np.repeat(part, cnt)
+        k = np.arange(cnt.sum()) - np.repeat(np.cumsum(cnt) - cnt, cnt) + np.repeat(i0[part], cnt)
+        ok = (qs[k, 2] >= a[t, 2]) & (qs[k, 2] <= b[t, 2])
+        t, k = t[ok], k[ok]
+        A, B, C = tris[t, 0], tris[t, 1], tris[t, 2]
+        d = (B[:, 0] - A[:, 0]) * (C[:, 2] - A[:, 2]) - (C[:, 0] - A[:, 0]) * (B[:, 2] - A[:, 2])
+        with np.errstate(divide="ignore", invalid="ignore"):
+            u = ((qs[k, 0] - A[:, 0]) * (C[:, 2] - A[:, 2]) - (C[:, 0] - A[:, 0]) * (qs[k, 2] - A[:, 2])) / d
+            v = ((B[:, 0] - A[:, 0]) * (qs[k, 2] - A[:, 2]) - (qs[k, 0] - A[:, 0]) * (B[:, 2] - A[:, 2])) / d
+            gap = qs[k, 1] - (A[:, 1] + u * (B[:, 1] - A[:, 1]) + v * (C[:, 1] - A[:, 1]))
+            hit = (np.abs(d) > 1e-9) & (u >= -1e-6) & (v >= -1e-6) & (u + v <= 1 + 1e-6) & (gap > lo) & (gap < hi)
+        out[order[k[hit]]] = True
+    return out
+
+
 @_reg("P-60", "Drivable surface over the racing line (overpass deck)", "bad", blocks=True)
 def p60(c):
     """Road America flips 2026-12-08: AC service-road decks 4-5 m over the track; the physics keeps only the TOP drivable
-    surface per 1 m cell, so the track under the deck had no physics. A real crossing of the track itself is not flagged."""
+    surface per 1 m cell, so the track under the deck had no physics. A real crossing of the track itself is not flagged, and
+    neither is the top of a steep banking (Daytona's top lane is 5 m over the line): there must be a drivable surface UNDER it."""
     ln = _line(c)
     if not ln.ok:
         return
@@ -423,7 +453,15 @@ def p60(c):
         own = kd.query_ball_point(cen[oc][:, [0, 2]], r=max(4.0, wmax))
         keep = [t for t, js in zip(oc, own) if not any(abs(cen[t, 1] - ln.P[j, 1]) < 1.5 for j in js)]
         if keep:
-            hits[n["id"]] = keep
+            hits[n["id"]] = np.array(keep)
+    if hits:
+        tris = np.concatenate([p[tri] for n, p, tri in soup if len(tri) and not _is_wall(c.track, n["collision"])])
+        for n, p, tri in soup:
+            if n["id"] in hits:
+                h = hits.pop(n["id"])
+                h = h[surface_below(p[tri[h]].mean(1), tris)]
+                if len(h):
+                    hits[n["id"]] = h
     if hits:
         nn = sum(len(v) for v in hits.values())
         first = next(iter(hits))
@@ -521,7 +559,7 @@ def p40(c):
     if len(ids) >= 3:
         ids = sorted(ids)
         n0 = c.pr.scene["nodes"][ids[0]]
-        return [_f(R["P-40"], f"{len(ids)} source object(s) stand where NASCAR 26's pit-box props go (behind the stalls), e.g. "
+        return [_f(R["P-40"], f"{len(ids)} source object(s) stand where the game's pit-box props go (behind the stalls), e.g. "
                    f"{n0['name']}: the boxes are hidden inside them", target=ids[0],
                    fix={"kind": "auto", "op": "hide_objects", "ids": ids, "label": "leave those props out of the game"})]
 

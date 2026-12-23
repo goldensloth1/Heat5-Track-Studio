@@ -19,6 +19,7 @@ import time
 
 import numpy as np
 
+from ..core import fsutil
 from . import builder, catalog as CAT, collision, donors as DN, gamedata, modfolder, ui, verify, visual
 
 STEPS = ["collision", "base", "gameplay", "art", "bundle", "verify", "ui", "mod"]
@@ -253,7 +254,7 @@ def run(pr, steps=None, log=print, cancel=None, out_dir=None, project_id=None, f
                 if os.path.isdir(dst):
                     import shutil
                     shutil.rmtree(dst)
-                os.replace(u["ui"], dst)
+                fsutil.replace(u["ui"], dst)
                 state["ui"] = dst
                 from . import render
                 import shutil

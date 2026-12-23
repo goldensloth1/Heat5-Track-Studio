@@ -17,6 +17,7 @@ import time
 
 import numpy as np
 
+from ..core import fsutil
 from .. import paths
 from ..core.project import ProjectError
 from .common import left_of, tangents, to_h5
@@ -97,7 +98,7 @@ def logger_zip(out_dir=None, log=print):
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
         z.write(RECORDER, f"{RECORDER_MOD}/H5TrackLoader/plugins/H5TrackStudio.LapRecorder.dll")    # keeps its fixed mtime
         z.writestr(f"{RECORDER_MOD}/README.txt", LOGGER_README.replace("\n", "\r\n"))
-    os.replace(tmp, zp)
+    fsutil.replace(tmp, zp)
     log(f"lap logger: {zp}")
     return zp
 

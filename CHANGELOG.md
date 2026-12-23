@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.0.4
+
+NR2003 tracks (**import the track again** to get these; projects imported before keep the old walls and decals):
+
+- Fixed: some tracks failed to import with "no reader for class ''" (for example Daytona 2020).
+- Fixed: logos and painted lines lay piled up in one place. They are now where the track's author put them.
+- Fixed: pictures on walls and fences were turned sideways and stretched.
+- Fixed: walls made of several parts were stacked on top of each other instead of standing one after another.
+
+Builds:
+
+- Fixed: tracks with steep banking could not be built, because the top lane was taken for a bridge over the racing line.
+- Fixed: superspeedways built on Daytona or Talladega got gears that were far too tall (final drive x0.75). **Build these tracks
+  again** to correct the gearing.
+- The track's zip no longer contains the full path of the source folder on your PC, only the folder's name.
+- Zip and mod folder names use plain letters only (no ® or accents).
+- Fixed: tracks with a short pit lane (fewer pit stalls than the base track) could not be built.
+- A file held for a moment by OneDrive, an antivirus or the game no longer stops a build; if it stays blocked, the error says so.
+- The final check now also looks for broken model data and missing pit stalls, two things that can crash the game.
+
+If you have several tracks built before 1.0.3, building **one** of them again is enough: Heat 5 uses the newest plugin it finds.
+
 ## 1.0.3
 
 - Fixed: Heat 5 crashed while loading a race on tracks built with 1.0.0 to 1.0.2. The small plugin inside each track adjusted the

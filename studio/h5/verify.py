@@ -74,6 +74,15 @@ def verify(path, col_npz, multilevel=False, log=print):
         stride0 = 40 if any(c["stream"] == 0 and c["dimension"] == 4 for c in vd["m_Channels"]) else 24
         return np.frombuffer(bytes(vd["m_DataSize"][:n * stride0]), np.float32).reshape(n, stride0 // 4)[:, :3]
 
+    def broken(md, what):
+        """a corner that isn't a number, or a triangle pointing past the vertex list: Unity / PhysX can crash on either"""
+        nv_ = md["m_VertexData"]["m_VertexCount"]
+        ib_ = np.frombuffer(bytes(md["m_IndexBuffer"]), "<u4" if md["m_IndexFormat"] else "<u2")
+        if len(ib_) and int(ib_.max()) >= nv_:
+            problems.append(f"{what}: triangles point past the vertex list ({int(ib_.max())} of {nv_})")
+        if not np.isfinite(verts(md)).all():
+            problems.append(f"{what}: vertices that are not numbers")
+
     tot_v = tot_t = n_r = 0
     for o in T(sc, "MeshRenderer"):
         d = o.read_typetree()
@@ -94,6 +103,8 @@ def verify(path, col_npz, multilevel=False, log=print):
         tot_t += len(md["m_IndexBuffer"]) // (4 if md["m_IndexFormat"] else 2) // 3
         if nv > 65535 and md["m_IndexFormat"] != 1:
             problems.append(f"{path(gid)}: {nv} verts with 16-bit indices")
+        if gos[gid]["m_Name"].startswith("TS_"):
+            broken(md, path(gid))
         for mm in d["m_Materials"]:
             if mm["m_PathID"] not in mats:
                 problems.append(f"{path(gid)}: missing material")
@@ -126,6 +137,7 @@ def verify(path, col_npz, multilevel=False, log=print):
         up = None
         if nv >= 65536 or md["m_IndexFormat"] != 0:
             problems.append(f"collider {path(gid)} has {nv} vertices / 32-bit indices (all proven ports stayed 16-bit)")
+        broken(md, f"collider {path(gid)}")
         if md["m_MeshUsageFlags"] != 4 or lay not in (9, 11):
             problems.append(f"collider {path(gid)} usage {md['m_MeshUsageFlags']} layer {lay}")
         if lay == 9 and nv:
@@ -167,7 +179,7 @@ def verify(path, col_npz, multilevel=False, log=print):
     scripts = {o.path_id: o.read_typetree()["m_ClassName"] for o in T(sh, "MonoScript")}
     col = np.load(col_npz)
     g = Ground([(col[k + "_v"], col[k + "_t"]) for k in ("road", "berm", "apron", "grass", "sand", "plane")])
-    low, lines, n_ghost = [], {}, 0
+    low, lines, n_ghost, n_stalls = [], {}, 0, 0
     for o in T(sc, "MonoBehaviour"):
         dd = o.read_typetree()
         cls = scripts.get(dd["m_Script"]["m_PathID"])
@@ -177,6 +189,12 @@ def verify(path, col_npz, multilevel=False, log=print):
             lines[gos[gid]["m_Name"]] = [W[:3, :3] @ np.array([p["x"], p["y"], p["z"]]) + W[:3, 3] for p in dd["m_p"]]
         elif cls == "MGIGhostData":
             n_ghost += 1
+        elif cls == "MGIPitStalls":
+            n_stalls = sum(1 for e in dd["m_l"] if e["preference_order"] != 1000000)
+            if len({e["preference_order"] for e in dd["m_l"]}) != len(dd["m_l"]):
+                problems.append("two pit stalls have the same number")
+            if not all(np.isfinite([e[k][a] for k in ("position", "forward") for a in "xyz"]).all() for e in dd["m_l"]):
+                problems.append("a pit stall position is not a number")
         elif cls == "MGITVCamera" and active(gid):
             pnt = world_m(gid)[:3, 3]
             h = g.height(pnt[0], pnt[2], pnt[1])
@@ -184,6 +202,8 @@ def verify(path, col_npz, multilevel=False, log=print):
                 low.append((path(gid), round(float(pnt[1] - h), 2)))
     if low:
         problems.append(f"{len(low)} TV cameras under 1.5 m above the ground")
+    if n_stalls < 40:                                            # one per car (Cup: 40); the game stops loading for a car without one
+        problems.append(f"{n_stalls} pit stalls, a full Cup field needs 40")
     if n_ghost != 3:
         problems.append(f"{n_ghost} ghosts (expected 3)")
     if "Centerline" in lines and "PitLine1" in lines:

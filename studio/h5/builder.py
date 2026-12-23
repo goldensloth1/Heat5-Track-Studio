@@ -23,6 +23,7 @@ import time
 
 import numpy as np
 
+from ..core import fsutil
 from . import catalog as CAT
 from .common import Ground, dds_read, q2m, q4, qconj, qmul, qrot, qyaw, v3
 
@@ -675,6 +676,6 @@ def build(pr, did, out_dir, bundle_name, log=print, multilevel=False):
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     tmp = OUT + ".tmp"
     open(tmp, "wb").write(blob)
-    os.replace(tmp, OUT)
+    fsutil.replace(tmp, OUT)
     say(f"wrote {OUT} ({len(blob) / 1e6:.1f} MB)")
     return dict(path=OUT, size=len(blob), art=len(art), colliders=len(used_coll), cams=len(lifts))

@@ -130,7 +130,7 @@ def build(pr, did, gp, out_dir, version, log=print):
     name = info.get("short") or info.get("name") or pr.d["name"]
     if name.count("(") != name.count(")"):          # projects imported before 2026-11-30: "Bathurst (Mount"
         name = name.split("(")[0].strip() or name.replace("(", "")
-    full = info.get("name") or name
+    name, full = (re.sub("[®™©℠]", "", x).strip() for x in (name, info.get("name") or name))      # not in every game font
     loc = ", ".join(x for x in (info.get("city"), info.get("state") or info.get("country")) if x)
     logo(os.path.join(out, "logo.png"), name.upper()[:28], (loc or "NASCAR HEAT 5 TRACK STUDIO").upper()[:40])
     ev_main = (pr.d.get("events") or {}).get("Cup") or {}
@@ -143,7 +143,7 @@ def build(pr, did, gp, out_dir, version, log=print):
     extra = SER.wanted(pr.d)
     donors = DN.slot_donors(did, every=mode == "every")
     lines = [f"# Add-on track (H5 Core mod), made with Heat 5 Track Studio from {SRC_NAME.get(src.get('kind'), 'a')} track",
-             f"# ({src.get('path', '')}). Built inside Heat 5's {fx['display']} bundle (scene and physics / AI tables from it); no game file is changed.",
+             f"# ({os.path.basename(str(src.get('path') or '').rstrip('/' + chr(92)))}). Built inside Heat 5's {fx['display']} bundle (scene and physics / AI tables from it); no game file is changed.",
              f"id = {tid}", f"bundle = {bundle}", f"scene = {fx['scene']}", "donor = " + ", ".join(donors),
              f"name = {name}", f"full_name = {full}", f"location = {loc}", f"length = {length_mi:.3f}",
              "attendance_min = 20000", "attendance_max = 45000", f"version = {version}",

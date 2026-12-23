@@ -2,6 +2,20 @@
 import json
 import os
 import tempfile
+import time
+
+
+def replace(tmp, path, wait=4.0):
+    """os.replace that waits a moment for a file OneDrive, an antivirus or the Explorer preview holds open"""
+    end = time.time() + wait
+    while True:
+        try:
+            return os.replace(tmp, path)
+        except PermissionError as e:
+            if time.time() > end:
+                raise PermissionError(f"{path} is in use by another program (OneDrive, an antivirus, the game or the mod manager): "
+                                      "close it and try again") from e
+            time.sleep(0.2)
 
 
 def atomic_write(path, data: bytes):
@@ -13,7 +27,7 @@ def atomic_write(path, data: bytes):
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, path)
+        replace(tmp, path)
     except BaseException:
         try:
             os.remove(tmp)

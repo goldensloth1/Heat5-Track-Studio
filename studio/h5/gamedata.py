@@ -32,6 +32,7 @@ class DataError(RuntimeError):
     pass
 
 
+FLAT_GRIP = 18.0        # m/s2, a Cup car's cornering grip, for the gearing on bases that never leave flat out
 GEAR_VMAX = 1.35        # top-speed cap lifted this much for the gearing estimate (both tracks alike)
 MIN_FIELD = 20           # fewest cars a capped field may have (a pit lane fitting fewer stalls must be lengthened)
 
@@ -172,6 +173,20 @@ def calibrate(bundle, log=print):
     top_free = float(lap_model(G0r, (a_lat, acc, brk, vmax * GEAR_VMAX), bank0)[0].max())
     return dict(a_lat=a_lat, acc=acc, brk=brk, vmax=vmax, base_lap=lap0, ratio=lap0 / tm0, v_avg=v_avg, saturated=tm0 > lap0 * 1.01,
                 top_free=top_free)
+
+
+def gearing(R, bank, cal):
+    """(this track's top speed, final drive scale) for the base track's setups."""
+    if cal["saturated"]:
+        # a base that is flat out all lap (Daytona, Talladega) tells nothing about grip: its fitted grip (65 m/s2) and uncapped top
+        # speeds are fantasy (262 against 181 mph for Daytona on Daytona = final drive x0.75, 1.0.0 - 1.0.3). A real car's grip, and the
+        # base's real top speed as the cap: x1 when this track is flat out too, shorter gears when it never gets there.
+        top = float(lap_model(R, (min(cal["a_lat"], FLAT_GRIP), cal["acc"], cal["brk"], cal["vmax"]), bank)[0].max())
+        base = cal["vmax"]
+    else:
+        top = float(lap_model(R, (cal["a_lat"], cal["acc"], cal["brk"], cal["vmax"] * GEAR_VMAX), bank)[0].max())
+        base = cal["top_free"]
+    return top, float(np.clip(base / max(top, 1.0), 0.75, 1.3))
 
 
 class WallGrid:
@@ -337,11 +352,10 @@ def build(pr, did, out_dir, log=print):
     # gearing ("proper gearing"): the base track's setups are geared for its own top speed; the final drive is scaled by
     # base top / this track's top (same model, no cap) so top gear runs out at the end of this track's longest straight like it does
     # on the base. Applied by H5TrackStudio.TrackAI.dll to the setups the game gives (player's base setup + AI), all series.
-    top_free = float(lap_model(R, (cal["a_lat"], cal["acc"], cal["brk"], cal["vmax"] * GEAR_VMAX), bank)[0].max())
-    gear_scale = float(np.clip(cal["top_free"] / max(top_free, 1.0), 0.75, 1.3))
+    top_free, gear_scale = gearing(R, bank, cal)
     if abs(gear_scale - 1.0) < 0.015:
         gear_scale = 1.0
-    log(f"  gearing: top speed {top_free * 2.237:.0f} mph here vs {cal['top_free'] * 2.237:.0f} mph on {fx['display']} -> final drive "
+    log(f"  gearing: top speed {top_free * 2.237:.0f} mph here vs {(cal['vmax'] if cal['saturated'] else cal['top_free']) * 2.237:.0f} mph on {fx['display']} -> final drive "
         f"x{gear_scale:.3f}{' (base gearing kept)' if gear_scale == 1.0 else ''}")
     st = d.get("settings") or {}
     target = st.get("cup_lap_target") or st.get("line_lap_target")
@@ -580,6 +594,9 @@ def build(pr, did, out_dir, log=print):
         raise DataError(f"{len(stall_bad)} of {len(chosen)} pit stalls would hold the car in the game ({'; '.join(stall_bad[:3])}"
                         f"{'; ...' if len(stall_bad) > 3 else ''}): move the stalls onto open pit road (Pit road step)")
     log(f"  pit stalls checked: ground under every car, nothing above, no wall between lane, car and stall point")
+    if len(chosen) < n_st:
+        stalls, banners = fill_stalls(stalls, banners, [p for _, p in real])
+        log(f"  pit stalls: {n_st - len(chosen)} spare entries share the real stalls, so the game always finds one for every car")
     s_first, s_last = chosen[0], chosen[-1]
     # PitLine1 zig-zag every 2 m: lane +- 3.5 m, stall side widened to the car spot in the stall zone
     pitz = []
@@ -759,6 +776,21 @@ def shape_offsets(R, Lv, lefts, rights, tune):
     for _ in range(4):
         off = gaussian_filter1d(np.clip(off, lo, hi), 4.0, mode="wrap")
     return np.clip(off, lo, hi)
+
+
+def fill_stalls(stalls, banners, base_prefs):
+    """The base's full stall list, whatever fits: the game looks every car's stall up by its number in the list, so a shorter list
+    stops the race load for the cars past its end (online fields are not capped, and the plugin that caps the others can be missing).
+    The spare entries (the highest preference numbers) share the real stalls; their pit wall banners go under the ground."""
+    real = sorted((k for k, s in enumerate(stalls) if s["pref"] != 1000000), key=lambda k: stalls[k]["pref"])
+    have = {stalls[k]["pref"] for k in real}
+    out_s, out_b = list(stalls), list(banners)
+    for n, pf in enumerate(sorted(p for p in base_prefs if p not in have)):
+        k = real[n % len(real)]
+        b = banners[k]
+        out_s.append(dict(stalls[k], pref=pf))
+        out_b.append(dict(b, pos=[b["pos"][0], b["pos"][1] - 60.0, b["pos"][2]]) if b else None)
+    return out_s, out_b
 
 
 def plot(gp, col, path, v_cup):
