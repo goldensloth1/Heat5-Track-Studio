@@ -6,7 +6,10 @@
 // MGIProviderManager.adjust_ai_settings, the last step before the AI object goes to the native sim. Other tracks are untouched.
 // 2.1.0 (2026-12-22): "field_max = N" caps the race field on a track whose pit lane fits fewer stalls (CarList.SetParticipants prefix,
 // AI cars taken off the end of the list, players kept, never online). 2.2.0: "setup.gear_scale = x" scales the final drive of the
-// player's base setup (CarDataProvider.GetDefaultPlayerSetup) and the AI cars' setups (GetSetupByCarNumber) for this track's top speed.
+// player's base setups and the AI cars' setups (GetSetupByCarNumber) for this track's top speed.
+// 2.3.0 (2026-12-23): the player's setups are scaled in the garage's list after GarageSetupManager.load filled it. 2.2.0 patched
+// CarDataProvider.GetDefaultPlayerSetup and crashed every race load. NEVER patch a method that RETURNS a big struct (GarageSetup is
+// 196 bytes): on Heat 5's Mono, Harmony's patched copy mixes up the hidden return buffer and 'this'. void + out / ref is fine.
 // Nothing here touches a Unity object at start (Heat 5 quits when a mod does that at Doorstop time).
 // (From the first studio's H5 Track AI add-on 1.0.0; the values set are absolute, so running both changes nothing twice.)
 using System;
@@ -18,6 +21,10 @@ using D2DConvertedDataWarehouse;
 using HarmonyLib;
 using MGI;
 using NHostData;
+
+// H5 Core: when two mods bring different copies of a loader dll, the newest version wins (raise it with every change)
+[assembly: AssemblyVersion("2.3.0.0")]
+[assembly: AssemblyFileVersion("2.3.0.0")]
 
 namespace H5TrackStudio.TrackAI
 {
@@ -71,7 +78,7 @@ namespace H5TrackStudio.TrackAI
                 if (game == null)
                     game = Path.GetDirectoryName(Path.GetDirectoryName(dir));
                 s_tracks = Path.Combine(game, Path.Combine("NASCARHeat5_Data", Path.Combine("StreamingAssets", Path.Combine("PC", Path.Combine("AssetBundles", "Tracks")))));
-                Log("H5 Track Studio AI 2.2.0 starting, tracks folder " + s_tracks);
+                Log("H5 Track Studio AI 2.3.0 starting, tracks folder " + s_tracks);
                 Type pm = Type.GetType("MGIProviderManager, Assembly-CSharp");
                 MethodInfo m = pm != null ? pm.GetMethod("adjust_ai_settings", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public) : null;
                 if (m == null)
@@ -92,18 +99,22 @@ namespace H5TrackStudio.TrackAI
                 }
                 else
                     Log("CarList.SetParticipants not found - no field cap");
-                // gearing (slot.txt setup.gear_scale): the player's base setup and the AI cars' setups come from the base track's data;
+                // gearing (slot.txt setup.gear_scale): the player's base setups and the AI cars' setups come from the base track's data;
                 // their final drive is scaled for this track's top speed (a setup the player saved stays theirs)
-                MethodInfo dp = typeof(CarDataProvider).GetMethod("GetDefaultPlayerSetup", BindingFlags.Instance | BindingFlags.Public);
+                MethodInfo dp = typeof(GarageSetupManager).GetMethod("load", BindingFlags.Instance | BindingFlags.NonPublic, null, new Type[] { typeof(int) }, null);
                 MethodInfo ai = null;
                 foreach (MethodInfo mi in typeof(CarDataProvider).GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
                     if (mi.Name.EndsWith("GetSetupByCarNumber"))
                         ai = mi;
+                if (dp != null && dp.ReturnType != typeof(void))
+                    dp = null;
+                if (ai != null && ai.ReturnType != typeof(void))
+                    ai = null;
                 if (dp != null)
-                    h.Patch(dp, null, new HarmonyMethod(typeof(Main).GetMethod("AfterPlayerSetup", BindingFlags.Static | BindingFlags.NonPublic)));
+                    h.Patch(dp, null, new HarmonyMethod(typeof(Main).GetMethod("AfterSetupsLoaded", BindingFlags.Static | BindingFlags.NonPublic)));
                 if (ai != null)
                     h.Patch(ai, null, new HarmonyMethod(typeof(Main).GetMethod("AfterAISetup", BindingFlags.Static | BindingFlags.NonPublic)));
-                Log("gearing hooks: player base setup " + (dp != null ? "yes" : "NOT FOUND") + ", AI setups " + (ai != null ? "yes" : "NOT FOUND"));
+                Log("gearing hooks: player base setups " + (dp != null ? "yes" : "NOT FOUND") + ", AI setups " + (ai != null ? "yes" : "NOT FOUND"));
             }
             catch (Exception e)
             {
@@ -143,11 +154,8 @@ namespace H5TrackStudio.TrackAI
 
         static int s_gearLogged;
 
-        static void Gear(ref GarageSetup s, string who)
+        static void Gear(ref GarageSetup s, float g, string who)
         {
-            float g = GearScale();
-            if (g == 1f)
-                return;
             float before = s.rear_end_ratio;
             s.rear_end_ratio = before * g;
             if (s_gearLogged++ < 4)
@@ -155,20 +163,64 @@ namespace H5TrackStudio.TrackAI
                     + s.rear_end_ratio.ToString("0.###", CultureInfo.InvariantCulture) + " (gear_scale " + g.ToString("0.###", CultureInfo.InvariantCulture) + ")");
         }
 
-        static void AfterPlayerSetup(ref GarageSetup __result)
+        static void AfterSetupsLoaded(GarageSetupManager __instance)
         {
-            try { Gear(ref __result, "player base setup"); }
+            try
+            {
+                float g = GearScale();
+                if (g != 1f)
+                    GearGarage(__instance, g);
+            }
             catch (Exception e) { Log("gearing error: " + e.Message); }
+        }
+
+        // the garage's setup list: the recommended setups (Slot.Max), and the custom slots as long as they still hold the base track's
+        // final drive (= nothing saved there yet; the game fills Race from the first recommended setup and Qualify from the last)
+        static void GearGarage(GarageSetupManager mgr, float g)
+        {
+            FieldInfo fp = typeof(GarageSetupManager).GetField("m_player", BindingFlags.Instance | BindingFlags.NonPublic);
+            Array players = fp != null ? fp.GetValue(mgr) as Array : null;
+            if (players == null)
+            {
+                Log("garage setups not found - player gearing unchanged");
+                return;
+            }
+            foreach (object p in players)
+            {
+                FieldInfo fs = p.GetType().GetField("setups", BindingFlags.Instance | BindingFlags.Public);
+                List<GarageSetupManager.EditorInfo> l = fs != null ? fs.GetValue(p) as List<GarageSetupManager.EditorInfo> : null;
+                if (l == null)
+                    continue;
+                bool any = false;
+                float first = 0f, last = 0f;
+                foreach (GarageSetupManager.EditorInfo e in l)
+                    if (e.slot == GarageSetupWarehouse.Slot.Max)
+                    {
+                        last = e.setup.rear_end_ratio;
+                        if (!any)
+                            first = last;
+                        any = true;
+                    }
+                foreach (GarageSetupManager.EditorInfo e in l)
+                {
+                    float r = e.setup.rear_end_ratio;
+                    if (e.slot == GarageSetupWarehouse.Slot.Max || (any && Math.Abs(r - (e.slot == GarageSetupWarehouse.Slot.Race ? first : last)) < 0.0005f))
+                        Gear(ref e.setup, g, "player base setup");
+                }
+            }
         }
 
         static void AfterAISetup(ref GarageSetup setup, int car_idx)
         {
             try
             {
+                float g = GearScale();
+                if (g == 1f)
+                    return;
                 CarList cl = CarList.GetGlobal();
                 if (cl != null && cl[car_idx] != null && cl[car_idx].IsPlayerCar())
                     return;                            // the player's race setup is their garage setup (already geared)
-                Gear(ref setup, "AI setup");
+                Gear(ref setup, g, "AI setup");
             }
             catch (Exception e) { Log("gearing error: " + e.Message); }
         }

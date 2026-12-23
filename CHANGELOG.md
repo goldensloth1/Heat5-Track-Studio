@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.3
+
+- Fixed: Heat 5 crashed while loading a race on tracks built with 1.0.0 to 1.0.2. The small plugin inside each track adjusted the
+  car gearing in a way the game can't handle. **Tracks built before 1.0.3 need to be built again**: open the track, press Build,
+  and replace the old zip.
+
 ## 1.0.2
 
 - Fixed: the first start stopped with "Setup stopped: Traceback (most recent call last):" on PCs that already had Python installed
