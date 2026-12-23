@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.6
+
+Tracks follow the H5 Core modder's guide more closely (**build a track again** to get this):
+
+- Gearing and field size are now H5 Core's own settings in the track's `slot.txt` (`rear_end.<series>`, `max_cars`). Most tracks
+  no longer bring a plugin dll at all.
+- The plugin is only added when a track needs something H5 Core has no setting for: changed passing or AI grip, or laps on a tank and
+  a set of tires on a track much longer or shorter than its base track. It leaves the game alone unless an installed track uses it.
+- These settings need an up-to-date H5 Core (H5TL.Plugins 1.3.10 or newer). The build warns when the one in your game is older.
+
+**Crashes when any race loads, even with another mod:** that is the plugin from tracks built with 1.0.0 - 1.0.2. Build those tracks again
+or remove them all. While one is switched on, its old plugin can still be loaded.
+
 ## 1.0.5
 
 Tested by running 41 NASCAR Racing 2003 tracks and more than 30 Assetto Corsa tracks through import, checks and build. For the import

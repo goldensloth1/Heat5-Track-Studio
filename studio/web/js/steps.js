@@ -400,14 +400,14 @@ function tabAI(b) {
     'Irons out wobbles in the line (never off the road).'));
   line.appendChild(h('<p class="muted small" style="margin:6px 0 0">Applied when the track is built: the line drawn here stays as it is.</p>'));
   b.appendChild(line);
-  const race = h('<div class="box"><div class="bh"><b>Racing</b><span class="pill blue">AI plugin in the mod</span></div></div>');
+  const race = h('<div class="box"><div class="bh"><b>Racing</b><span class="pill blue">uses a plugin when changed</span></div></div>');
   const base = St.ai?.base || {};
   const hys = base.pass_hys && base.pass_hys[0] != null ? ` (the base track: ${(+base.pass_hys[0]).toFixed(1)}–${(+base.pass_hys[1]).toFixed(1)} s before a pass)` : '';
   race.appendChild(slider('Passing', A.aggression, 0.5, 4, 0.05, (v) => v === 1 ? 'as the base track' : `${v.toFixed(2)}×`, (v) => setAI({ aggression: v }),
     'Higher = they commit to a pass sooner and need less of a speed edge to try one; from 1.5× they stop lifting three wide.' + hys));
   race.appendChild(slider('AI grip', A.grip, 0.85, 1.3, 0.01, (v) => v === 1 ? 'normal' : pct(v), (v) => setAI({ grip: v }),
     'Extra grip only the AI gets: lets them hold their speed through corners.'));
-  race.appendChild(h('<p class="muted small" style="margin:6px 0 0">These two are applied in the game by <b>H5TrackStudio.TrackAI.dll</b>, which the build puts in the mod (H5 Core starts it). Other tracks are not touched.</p>'));
+  race.appendChild(h('<p class="muted small" style="margin:6px 0 0">These two are applied in the game by <b>H5TrackStudio.TrackAI.dll</b>, which the build puts in the mod only when you change one of them (H5 Core starts it). Other tracks are not touched.</p>'));
   b.appendChild(race);
   if (!St.ai) C.get(`/api/p/${S.pid}/ai`).then((r) => { St.ai = r; if (St.tab === 'ai') drawStep(); }).catch(() => {});
   const m = more('Edit the line by hand');

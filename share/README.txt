@@ -8,7 +8,7 @@ WHAT YOU NEED
 -------------
 - Windows 10 or 11
 - NASCAR Heat 5 (Steam)
-- The NASCAR Heat 5 Mod Manager with H5 Core (to drive the tracks you make; get it from the Discord: https://discord.gg/n9J3e5tTqw)
+- The NASCAR Heat 5 Mod Manager with an up-to-date H5 Core (to drive the tracks you make; get it from the Discord: https://discord.gg/n9J3e5tTqw)
 - Internet the first time you start the studio (see below)
 
 Nothing else. You don't need to install Python or anything yourself.

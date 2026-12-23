@@ -67,7 +67,7 @@ loader that adds new tracks to Heat 5. You can get it from the [Discord](https:/
 the race yourself, or when a season has no free race, use **Career Tracks…** in the Mod Manager: pick the season, set the track
 for a race, Save, then start a new season.
 
-To share a track, just send the zip. The other person adds it in their Mod Manager the same way (they need H5 Core too, but
+To share a track, just send the zip. The other person adds it in their Mod Manager the same way (they need an up-to-date H5 Core too, but
 not the studio).
 
 ## Test drive & teach the AI

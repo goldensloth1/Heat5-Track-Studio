@@ -12,6 +12,9 @@
 // 196 bytes): on Heat 5's Mono, Harmony's patched copy mixes up the hidden return buffer and 'this'. void + out / ref is fine.
 // 2.4.0 (2026-12-23): "laps.scale" / "laptime.scale": the base track's per-lap numbers (laps on a tank and a set of tires, the
 // speed rating's lap times) for this track's lap: postfix on MGIProviderManager.add_track_info_objects, on this race's own copies.
+// 2.5.0: gearing and field size are H5 Core settings now (rear_end.<series>, max_cars in slot.txt), so most tracks ship no dll. What is
+// hooked depends on the lines the installed tracks' slot.txt files have: none of them = no hook at all. setup.gear_scale and field_max
+// are still read for tracks built with 1.0.1 - 1.0.5.
 // Nothing here touches a Unity object at start (Heat 5 quits when a mod does that at Doorstop time).
 // (From the first studio's H5 Track AI add-on 1.0.0; the values set are absolute, so running both changes nothing twice.)
 using System;
@@ -25,8 +28,8 @@ using MGI;
 using NHostData;
 
 // H5 Core: when two mods bring different copies of a loader dll, the newest version wins (raise it with every change)
-[assembly: AssemblyVersion("2.4.0.0")]
-[assembly: AssemblyFileVersion("2.4.0.0")]
+[assembly: AssemblyVersion("2.5.0.0")]
+[assembly: AssemblyFileVersion("2.5.0.0")]
 
 namespace H5TrackStudio.TrackAI
 {
@@ -80,35 +83,43 @@ namespace H5TrackStudio.TrackAI
                 if (game == null)
                     game = Path.GetDirectoryName(Path.GetDirectoryName(dir));
                 s_tracks = Path.Combine(game, Path.Combine("NASCARHeat5_Data", Path.Combine("StreamingAssets", Path.Combine("PC", Path.Combine("AssetBundles", "Tracks")))));
-                Log("H5 Track Studio AI 2.4.0 starting, tracks folder " + s_tracks);
-                Type pm = Type.GetType("MGIProviderManager, Assembly-CSharp");
-                MethodInfo m = pm != null ? pm.GetMethod("adjust_ai_settings", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public) : null;
-                if (m == null)
+                Log("H5 Track Studio AI 2.5.0 starting, tracks folder " + s_tracks);
+                bool ai_ = Any("ai."), laps_ = Any("laps.scale") || Any("laptime.scale"), field_ = Any("field_max"), gear_ = Any("setup.gear_scale");
+                if (!ai_ && !laps_ && !field_ && !gear_)
                 {
-                    Log("adjust_ai_settings not found - nothing hooked");
+                    Log("no installed track needs this plugin - nothing hooked");
                     return;
                 }
+                Type pm = Type.GetType("MGIProviderManager, Assembly-CSharp");
+                MethodInfo m = pm != null ? pm.GetMethod("adjust_ai_settings", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public) : null;
                 Harmony h = new Harmony("h5trackstudio.trackai");
-                h.Patch(m, null, new HarmonyMethod(typeof(Main).GetMethod("After", BindingFlags.Static | BindingFlags.NonPublic)));
-                Log("hooked MGIProviderManager.adjust_ai_settings");
-                MethodInfo ti = pm.GetMethod("add_track_info_objects", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+                if (ai_ && m != null && m.ReturnType == typeof(void))
+                {
+                    h.Patch(m, null, new HarmonyMethod(typeof(Main).GetMethod("After", BindingFlags.Static | BindingFlags.NonPublic)));
+                    Log("hooked MGIProviderManager.adjust_ai_settings");
+                }
+                else if (ai_)
+                    Log("adjust_ai_settings not found - passing and AI grip stay the base track's");
+                MethodInfo ti = !laps_ || pm == null ? null : pm.GetMethod("add_track_info_objects", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
                 if (ti != null && ti.ReturnType == typeof(void))
                 {
                     h.Patch(ti, null, new HarmonyMethod(typeof(Main).GetMethod("AfterTrackInfo", BindingFlags.Static | BindingFlags.NonPublic)));
                     Log("hooked MGIProviderManager.add_track_info_objects (per-lap numbers)");
                 }
-                else
+                else if (laps_)
                     Log("add_track_info_objects not found - fuel, tire and rating numbers stay the base track's");
                 // field cap (slot.txt field_max = N, a pit lane with fewer stalls than a full field): every race's car list goes through
                 // CarList.SetParticipants (career, championship, quick race), right after the race's event is set
-                MethodInfo sp = typeof(CarList).GetMethod("SetParticipants", BindingFlags.Instance | BindingFlags.Public);
+                MethodInfo sp = !field_ ? null : typeof(CarList).GetMethod("SetParticipants", BindingFlags.Instance | BindingFlags.Public);
                 if (sp != null)
                 {
                     h.Patch(sp, new HarmonyMethod(typeof(Main).GetMethod("BeforeParticipants", BindingFlags.Static | BindingFlags.NonPublic)), null);
                     Log("hooked CarList.SetParticipants (field cap)");
                 }
-                else
+                else if (field_)
                     Log("CarList.SetParticipants not found - no field cap");
+                if (!gear_)
+                    return;
                 // gearing (slot.txt setup.gear_scale): the player's base setups and the AI cars' setups come from the base track's data;
                 // their final drive is scaled for this track's top speed (a setup the player saved stays theirs)
                 MethodInfo dp = typeof(GarageSetupManager).GetMethod("load", BindingFlags.Instance | BindingFlags.NonPublic, null, new Type[] { typeof(int) }, null);
@@ -130,6 +141,23 @@ namespace H5TrackStudio.TrackAI
             {
                 Log("install failed: " + e);
             }
+        }
+
+        // does any installed track's slot.txt have a line whose key starts like this?
+        static bool Any(string key)
+        {
+            if (!Directory.Exists(s_tracks))
+                return false;
+            foreach (string d in Directory.GetDirectories(s_tracks, "*_ui"))
+            {
+                string f = Path.Combine(d, "slot.txt");
+                if (!File.Exists(f))
+                    continue;
+                foreach (string raw in File.ReadAllLines(f))
+                    if (raw.TrimStart().StartsWith(key, StringComparison.Ordinal))
+                        return true;
+            }
+            return false;
         }
 
         static string CurrentTrack()
