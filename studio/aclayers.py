@@ -18,6 +18,8 @@ import re
 import numpy as np
 from PIL import Image
 
+from .core import teximg as TI
+
 CH = "RGBA"
 
 
@@ -25,15 +27,24 @@ def is_multilayer(shader):
     return (shader or "").startswith("ksMultilayer")
 
 
+_bad = {}
+
+
 def tex_ok(tex, name):
-    return bool(name) and name in tex and bool(tex[name]) and not name.upper().startswith("NULL")
+    """A texture that is there and can be read (an odd DDS kind or a cut-off file counts as missing: see core/teximg.py)."""
+    if not (bool(name) and name in tex and bool(tex[name]) and not name.upper().startswith("NULL")):
+        return False
+    k = (id(tex[name]), len(tex[name]))
+    if k not in _bad:
+        if len(_bad) > 4096:
+            _bad.clear()
+        _bad[k] = TI.unreadable(tex[name])
+    return not _bad[k]
 
 
 def decode(tex, name):
     """Texture bytes -> float RGBA (h, w, 4), no premultiplying (AC uses alpha as data: mask weight, MultiMap blend factor)."""
-    im = Image.open(io.BytesIO(tex[name]))
-    im.load()
-    return np.asarray(im.convert("RGBA"), np.float32) / 255
+    return np.asarray(TI.open_image(tex[name]).convert("RGBA"), np.float32) / 255
 
 
 def info(tex, km):

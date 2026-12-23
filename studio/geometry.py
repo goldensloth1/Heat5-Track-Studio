@@ -28,6 +28,109 @@ def xz(p):
     return np.asarray(p, np.float64)[:, [0, 2]]
 
 
+def one_way(points, span=45.0):
+    """-> (minority, majority): how many degrees a closed line turns each way in one lap, smoothed over `span` metres.
+
+    An oval turns one way only. Measured 2026-12-23 on the 74 Assetto Corsa layouts at hand, on the line as the importer hands it
+    over (every 3 m): the eight oval layouts (Bowman Gray, Hickory, Eldora asphalt and dirt, Five Flags, Nashville, two Fontanas)
+    give 0 - 4 degrees the other way out of 360 - 364 (Nashville 4.0); the most oval-like road course (Monza 1966 junior: one
+    chicane) gives 52 of 412, every other layout more than 60. The 28 NR2003 ovals at hand give 0 - 2.4 (Pocono). A racing line
+    that swings 8 m in and out on a three- or four-cornered oval costs up to 20 degrees, so the limit of 20 has little room on
+    that side (tests/test_oval_detection.py). Every one of those ovals had been imported as a road course."""
+    P = xz(points)
+    n = len(P)
+    if n < 20:
+        return 0.0, 0.0
+    step = float(np.median(np.linalg.norm(np.diff(P, axis=0), axis=1))) or 1.0
+    k = int(np.clip(round(span / step / 2), 1, max(1, n // 8)))
+    ker = np.ones(2 * k + 1) / (2 * k + 1)
+    Q = np.stack([np.convolve(np.r_[P[-k:, c], P[:, c], P[:k, c]], ker, "valid") for c in (0, 1)], 1)
+    d = np.roll(Q, -1, 0) - Q
+    h = np.arctan2(d[:, 1], d[:, 0])
+    dh = np.degrees(np.angle(np.exp(1j * (np.roll(h, -1) - h))))
+    pos, neg = float(dh[dh > 0].sum()), float(-dh[dh < 0].sum())
+    return min(pos, neg), max(pos, neg)
+
+
+def closing_turn(points, span=10.0):
+    """Degrees an open line has to turn to get from its last point straight back to its first: the larger of the turn onto that
+    closing piece and the turn off it, in plan, with the line's own direction taken over `span` metres at each end.
+
+    A lap whose recording began a little after it ended closes smoothly (a few degrees on a straight, half the missing arc in a
+    corner); a drag strip, hill climb or stage has to double back: 180 for the five ks_drag layouts, 150 - 155 for trento-bondone,
+    the only point-to-point lines among the 75 Assetto Corsa lines at hand (2026-12-23)."""
+    P = xz(points)
+    if len(P) < 3:
+        return 0.0
+    ch = P[0] - P[-1]
+    if float(np.hypot(*ch)) < 1e-6:
+        return 0.0
+
+    def run(Q):                                       # from Q[0] to the first point at least `span` away
+        d = np.hypot(*(Q - Q[0]).T)
+        far = np.nonzero(d >= span)[0]
+        return Q[far[0] if len(far) else int(np.argmax(d))] - Q[0]
+
+    def turn(a, b):
+        return abs(math.degrees(math.atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1])))
+    return max(turn(-run(P[::-1]), ch), turn(ch, run(P)))
+
+
+def ease_kinks(points, limit=20.0, step=4.0, most=2.5):
+    """A closed line with its small kinks eased -> (points, how many kinks, most m moved). A kink = more than `limit` degrees in `step`
+    metres of lap: hand-drawn and recorded AI lines have a few (second_creek 55 deg, sand_creek 42, Mexico 1967 31), and Heat 5's
+    centre line can't follow them (the build stopped). Only the metres around each are smoothed, harder until it is gone; a line that
+    would have to move more than `most` metres stays as it is."""
+    from scipy.ndimage import gaussian_filter1d, maximum_filter1d
+    src = np.asarray(points, np.float64)
+    if len(src) < 40:
+        return src, 0, 0.0
+    P0 = np.asarray(resample(src, 1.0, True)[0], np.float64)
+    m = int(round(step))
+
+    def turn(P):
+        f = np.roll(P, -m, 0) - P
+        h = np.arctan2(f[:, 2], f[:, 0])
+        return np.abs(np.degrees(np.angle(np.exp(1j * (h - np.roll(h, m))))))
+    bad = turn(P0) > limit
+    if not bad.any():
+        return src, 0, 0.0
+    wide = maximum_filter1d(bad.astype(np.uint8), 2 * m + 1, mode="wrap") > 0
+    n_bad = max(1, int((wide & ~np.roll(wide, 1)).sum()))
+    P = P0.copy()
+    for k in range(24):
+        bad = turn(P) > limit * 0.9
+        if not bad.any():
+            break
+        r = 8 + 2 * k
+        w = gaussian_filter1d(maximum_filter1d(bad.astype(float), 2 * r + 1, mode="wrap"), r / 2, mode="wrap")[:, None]
+        P = P * (1 - w) + gaussian_filter1d(P, max(1.0, (3 + k) / 2), axis=0, mode="wrap") * w
+    far = float(np.hypot(*(P - P0)[:, [0, 2]].T).max())
+    if (turn(P) > limit).any() or far > most:
+        return src, 0, 0.0
+    s = np.r_[0, np.cumsum(seg_lengths(src))]                       # back to the line's own points, each moved with its place on the lap
+    x = s[:-1] / s[-1] * len(P)
+    o = np.stack([np.interp(x, np.arange(len(P) + 1), np.r_[P[:, c], P[:1, c]] - np.r_[P0[:, c], P0[:1, c]]) for c in range(3)], 1)
+    return src + o, n_bad, far
+
+
+def oval_kind(points, length_mi, bank=None, open_gap=None):
+    """"short" / "oval" / "superspeedway" for a line that is an oval by its shape, else None (a road course, or too little to tell).
+    Superspeedway = Daytona / Talladega class: 2.3 miles or more with turns banked 24 degrees or more, or today's Atlanta: 1.4 miles
+    or more banked 27 or more (28 there; the other 1.5-mile ovals have 24 at most)."""
+    if open_gap or not length_mi or len(points) < 20:
+        return None
+    minority, majority = one_way(points)
+    if minority > 20.0 or not (340.0 <= majority <= 380.0):
+        return None
+    if length_mi < 0.8:
+        return "short"
+    steep = float(np.percentile(np.abs(bank), 90)) if bank is not None and len(bank) else 0.0
+    if (length_mi >= 2.3 and steep >= 24.0) or (length_mi >= 1.4 and steep >= 27.0):
+        return "superspeedway"
+    return "oval"
+
+
 def seg_lengths(p, closed=True):
     q = np.vstack([p, p[:1]]) if closed else p
     return np.linalg.norm(np.diff(q, axis=0), axis=1)
@@ -134,6 +237,103 @@ def lap_time(points, speed, closed=True):
     return float((seg / v).sum())
 
 
+def grid_bins(lo, hi):
+    """{(a, b): [k, ...]} for boxes k that cover the grid cells lo[k]..hi[k] (N, 2; both ends count), every list in rising k:
+    what `for k: for a: for b: bins.setdefault((a, b), []).append(k)` builds, without the three Python loops (2 - 4 s of every
+    check of an Assetto Corsa track, 2026-12-23). Nothing reads the order of the cells, only bins.get((a, b))."""
+    lo, hi = np.asarray(lo).reshape(-1, 2), np.asarray(hi).reshape(-1, 2)
+    bins = {}
+    if not len(lo):
+        return bins
+    na, nb = np.maximum(hi[:, 0] - lo[:, 0] + 1, 0), np.maximum(hi[:, 1] - lo[:, 1] + 1, 0)
+    if max(abs(int(lo.min())), abs(int(lo.max())), abs(int(hi.min())), abs(int(hi.max()))) > 2 ** 40 \
+            or float(na.astype(np.float64) @ nb.astype(np.float64)) > 3e7:
+        # a NaN / infinite corner (its cell number is not a real one) or a box over tens of millions of cells: the plain loops
+        for k in range(len(lo)):
+            for a in range(lo[k, 0], hi[k, 0] + 1):
+                for b in range(lo[k, 1], hi[k, 1] + 1):
+                    bins.setdefault((a, b), []).append(k)
+        return bins
+    cnt = na * nb
+    k = np.repeat(np.arange(len(lo)), cnt)
+    if not len(k):
+        return bins
+    r = np.arange(len(k)) - np.repeat(np.cumsum(cnt) - cnt, cnt)        # 0, 1, 2 ... within each box
+    a, b = lo[k, 0] + r // nb[k], lo[k, 1] + r % nb[k]
+    order = np.lexsort((b, a))                                          # a stable sort: one cell's boxes stay in rising k
+    a, b, k = a[order], b[order], k[order]
+    cut = np.r_[0, np.flatnonzero((a[1:] != a[:-1]) | (b[1:] != b[:-1])) + 1, len(k)]
+    ks = k.tolist()
+    for a_, b_, s, e in zip(a[cut[:-1]].tolist(), b[cut[:-1]].tolist(), cut[:-1].tolist(), cut[1:].tolist()):
+        bins[(a_, b_)] = ks[s:e]
+    return bins
+
+
+def plain(a):
+    """True when every number is finite and of a sane size (under 1e15 m). The many-at-once functions below give the answers of
+    the one-by-one ones bit for bit for such numbers; anything else (NaN, infinity) is left to the one-by-one code, which
+    also raises what it always raised."""
+    a = np.asarray(a, np.float64)
+    return bool(np.isfinite(a).all() and (not a.size or np.abs(a).max() < 1e15))
+
+
+def under(t, bins, cell, P, chunk=2_000_000):
+    """For many points (N, 3) at once: the triangle of the soup t (M, 3, 3; bins = grid_bins of its cells) under each (x, z)
+    whose height there is nearest the point's own y -> (triangle index, -1 = none; that height, NaN = none).
+    The arithmetic of SurfaceGrid.height / limits.Ground.at in the same order, the first of equally near triangles wins as
+    there, so the answers are bit-for-bit theirs (tests/test_geometry_heights, tests/test_batch_pins): the seam check asked one
+    vertex at a time and took 40 of the 50 s the checks need on a small track (2026-12-23)."""
+    P = np.asarray(P, np.float64).reshape(-1, 3)
+    tri = np.full(len(P), -1, np.int64)
+    out = np.full(len(P), np.nan)
+    if not len(P):
+        return tri, out
+    real = np.isfinite(P[:, 0]) & np.isfinite(P[:, 2])
+    if not real.all():                                # NaN / inf has no cell (and no defined integer to cast to)
+        if real.any():
+            tri[real], out[real] = under(t, bins, cell, P[real], chunk)
+        return tri, out
+    with np.errstate(invalid="ignore"):               # a coordinate too large for any cell: no surface there either
+        ca = np.floor(P[:, 0] / cell).astype(np.int64)
+        cb = np.floor(P[:, 2] / cell).astype(np.int64)
+    order = np.lexsort((cb, ca))
+    ca, cb = ca[order], cb[order]
+    cut = np.r_[0, np.nonzero((np.diff(ca) != 0) | (np.diff(cb) != 0))[0] + 1, len(order)]
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        for s, e in zip(cut[:-1], cut[1:]):
+            ks = bins.get((int(ca[s]), int(cb[s])))
+            if not ks:
+                continue
+            ka = np.asarray(ks)
+            T = t[ka]
+            a, b, c = T[:, 0], T[:, 1], T[:, 2]
+            v0x, v0z = b[:, 0] - a[:, 0], b[:, 2] - a[:, 2]
+            v1x, v1z = c[:, 0] - a[:, 0], c[:, 2] - a[:, 2]
+            den = v0x * v1z - v1x * v0z
+            good = ~(np.abs(den) < 1e-12)
+            by, cy = b[:, 1] - a[:, 1], c[:, 1] - a[:, 1]
+            step = max(1, chunk // max(len(ks), 1))
+            for s2 in range(s, e, step):
+                idx = order[s2:min(e, s2 + step)]
+                p = P[idx]
+                v2x = p[:, None, 0] - a[None, :, 0]
+                v2z = p[:, None, 2] - a[None, :, 2]
+                u = (v2x * v1z - v1x * v2z) / den
+                w = (v0x * v2z - v2x * v0z) / den
+                inside = good & ~((u < -1e-6) | (w < -1e-6) | (u + w > 1 + 1e-6))
+                y = a[:, 1] + u * by + w * cy
+                d = np.where(inside, np.abs(y - p[:, 1:2]), np.inf)
+                rows = np.arange(len(idx))
+                # height() starts from the first triangle under the point and moves on only for a strictly smaller
+                # distance, which a NaN never is (a mesh with a NaN height; a point without a height of its own)
+                first = np.argmax(inside, axis=1)
+                j = np.where(np.isnan(d[rows, first]), first, np.argmin(np.where(np.isnan(d), np.inf, d), axis=1))
+                has = inside[rows, j]
+                out[idx[has]] = y[rows, j][has]
+                tri[idx[has]] = ka[j[has]]
+    return tri, out
+
+
 class SurfaceGrid:
     """Height queries on a triangle soup (drivable surfaces): ray straight down at (x, z)."""
 
@@ -142,13 +342,8 @@ class SurfaceGrid:
         self.cell = cell
         lo = self.t[:, :, [0, 2]].min(1)
         hi = self.t[:, :, [0, 2]].max(1)
-        self.bins = {}
-        i0 = np.floor(lo / cell).astype(int)
-        i1 = np.floor(hi / cell).astype(int)
-        for k in range(len(self.t)):
-            for a in range(i0[k, 0], i1[k, 0] + 1):
-                for b in range(i0[k, 1], i1[k, 1] + 1):
-                    self.bins.setdefault((a, b), []).append(k)
+        self.bins = grid_bins(np.floor(lo / cell).astype(int), np.floor(hi / cell).astype(int))
+        self.plain = plain(self.t)
 
     def height(self, x, z, near_y=None):
         ks = self.bins.get((int(math.floor(x / self.cell)), int(math.floor(z / self.cell))))
@@ -172,9 +367,19 @@ class SurfaceGrid:
                 best = y
         return best
 
+    def heights(self, P, chunk=2_000_000):
+        """height(x, z, near_y=y) for many points (N, 3) at once -> (N,) with NaN where no surface lies under the point
+        (under() above: bit-for-bit the answers of height())."""
+        return under(self.t, self.bins, self.cell, P, chunk)[1]
+
     def drape(self, pts, lift=0.0):
         out = np.array(pts, np.float64, copy=True)
-        for i, p in enumerate(out):
+        if self.plain and out.ndim == 2 and out.shape[1] == 3 and plain(out):
+            h = self.heights(out)                        # every point at once: the answers of height() one by one
+            hit = ~np.isnan(h)
+            out[hit, 1] = h[hit] + lift
+            return out
+        for i, p in enumerate(out):                      # NaN / infinity somewhere: one by one, as it always was
             h = self.height(p[0], p[2], p[1])
             if h is not None:
                 out[i, 1] = h + lift
@@ -184,7 +389,15 @@ class SurfaceGrid:
         """Cross slope (deg) under each point: + = the left side higher (an anticlockwise oval's banking is negative
         here; the caller takes abs)."""
         out = np.zeros(len(pts))
-        for i, (p, l) in enumerate(zip(pts, lft)):
+        if self.plain and all(isinstance(a, np.ndarray) and a.dtype == np.float64 and a.shape == (len(pts), 3) for a in (pts, lft)):
+            A, B = pts + lft * half, pts - lft * half    # the two ends of each cross line, asked at the point's own height
+            A, B = np.stack([A[:, 0], pts[:, 1], A[:, 2]], 1), np.stack([B[:, 0], pts[:, 1], B[:, 2]], 1)
+            if plain(A) and plain(B):
+                ha, hb = self.heights(A), self.heights(B)        # every end at once: the answers of height() one by one
+                for i in np.flatnonzero(~(np.isnan(ha) | np.isnan(hb))):
+                    out[i] = math.degrees(math.atan2(ha[i] - hb[i], 2 * half))
+                return out
+        for i, (p, l) in enumerate(zip(pts, lft)):       # NaN / infinity somewhere (or not plain tables): one by one
             a, b = p + l * half, p - l * half
             ha, hb = self.height(a[0], a[2], p[1]), self.height(b[0], b[2], p[1])
             if ha is not None and hb is not None:

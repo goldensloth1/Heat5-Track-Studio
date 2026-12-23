@@ -31,8 +31,13 @@ def _kn5():
 
 
 def read_ai(path):
+    """-> (points (n, 3), extra columns or None). A file with no points (AC's own 'drift' track ships 12-byte ones) or one cut
+    short gives the points that are whole, down to none: the checks then say the track has no AI line (it used to stop the import)."""
     b = open(path, "rb").read()
+    if len(b) < 16:
+        return np.zeros((0, 3)), None
     ver, n, _, _ = struct.unpack_from("<4i", b, 0)
+    n = max(0, min(n, (len(b) - 16) // 20))
     pts = np.frombuffer(b, np.dtype([("p", "<f4", 3), ("len", "<f4"), ("id", "<i4")]), n, 16)
     ex = None
     if 16 + n * 20 + 4 <= len(b):
@@ -102,7 +107,8 @@ def map_surface(key, props):
     concrete = any(w in k for w in ("CONC", "CNC", "CEMENT"))
     if p.get("pit") or k.startswith("PIT"):
         return "PITSTALL" if concrete or "BOX" in k or "STALL" in k else "PIT"
-    if "GRASS" in k or "GREEN" in k and not concrete or "TURF" in k:
+    painted = "GREEN" in k and any(w in k for w in ("ASPH", "ASF", "TARMAC", "PAINT"))      # Spa's ASPH-SPA_GREEN: painted asphalt
+    if "GRASS" in k or "GREEN" in k and not concrete and not painted or "TURF" in k:
         return "GRASS"
     if "SAND" in k or (p.get("dirt", 0) >= 0.8 and p.get("damping", 0) >= 0.1):
         return "SAND"
@@ -116,7 +122,31 @@ def map_surface(key, props):
         return "APRON"
     if concrete:
         return "CONCRETE"
+    if "APRON" in k:
+        return "APRON"
     return "ROAD"
+
+
+def racing_keys(line, tris_by_key, share=0.05, least=10):
+    """Source surfaces the racing line itself runs on for `share` of the lap or more: they are the racing surface, whatever their
+    name says. AC only knows friction, so a concrete oval calls its whole track CONCRETE (nascar26_nashville: all 695 line points,
+    Coronado 726 of 1809), which became Heat 5's apron. line: (n, 3) points; tris_by_key: {key: (m, 3, 3) triangles} of EVERY
+    drivable key (the nearest surface under a point wins). -> {key: number of points on it}, all keys the line touches."""
+    line = np.asarray(line, np.float64).reshape(-1, 3)
+    names = [k for k, t in tris_by_key.items() if len(t)]
+    if len(line) < 3 or not names:
+        return set(), {}
+    lo, hi = line[:, [0, 2]].min(0) - 1, line[:, [0, 2]].max(0) + 1
+    gap = np.full((len(line), len(names)), np.inf)
+    for j, k in enumerate(names):
+        t = np.asarray(tris_by_key[k], np.float64)
+        near = (t[:, :, [0, 2]].max(1) >= lo).all(1) & (t[:, :, [0, 2]].min(1) <= hi).all(1)
+        if near.any():
+            d = np.abs(G.SurfaceGrid(t[near]).heights(line) - line[:, 1])
+            gap[:, j] = np.where(np.isnan(d), np.inf, d)
+    best = gap.argmin(1)
+    on = {k: int(((best == j) & (gap[:, j] < 3.0)).sum()) for j, k in enumerate(names)}
+    return {k for k, n in on.items() if n >= max(least, share * len(line))}, {k: n for k, n in on.items() if n}
 
 
 def save_preview(rgba, out_png, keep_alpha):
@@ -136,10 +166,9 @@ def save_preview(rgba, out_png, keep_alpha):
 
 
 def texture_preview(data, out_png, keep_alpha=True):
-    from PIL import Image
+    from ..core import teximg
     try:
-        im = Image.open(io.BytesIO(data))
-        im.load()
+        im = teximg.open_image(data)
     except Exception:
         return False
     save_preview(np.asarray(im.convert("RGBA"), np.float32) / 255, out_png, keep_alpha)
@@ -243,9 +272,9 @@ def upgrade_materials(pr, log=print):
 def _img(data, size=512):
     """Texture bytes -> float RGBA array, at most `size` px. Resampled with numpy, not Pillow: Pillow premultiplies RGBA by
     alpha when resizing, and AC masks use alpha as a 4th weight (often 0 everywhere), which would wipe them to black."""
-    from PIL import Image
+    from ..core import teximg
     try:
-        im = Image.open(io.BytesIO(data)); im.load()
+        im = teximg.open_image(data)
     except Exception:
         return None
     a = np.asarray(im.convert("RGBA"), np.float32) / 255.0
@@ -528,12 +557,34 @@ def finish_common(pr, log=print):
         if d["line"].get("speed") and len(d["line"]["speed"]) == len(pts):
             d["line"]["source_speed"] = d["line"]["speed"]
         kind = d["info"].get("kind", "road")
+        bank = None
+        if kind == "road" and G.oval_kind(pts, d["info"].get("length_mi"), None, d["line"].get("open_gap")):
+            # an oval by its shape. AC has no track kind at all (every AC oval came in as a road course and got a road-course base
+            # track: Fontana on the Charlotte Roval), and NR2003 stunt ovals are often marked road (Talladega Sinkhole)
+            bank = banking_under(pr, pts)
+            kind = d["info"]["kind"] = G.oval_kind(pts, d["info"]["length_mi"], bank)
+            log(f"the racing line turns one way only ({G.one_way(pts)[0]:.0f} deg the other way in a lap): taken as "
+                f"{ {'short': 'a short track', 'oval': 'an oval', 'superspeedway': 'a superspeedway'}[kind]}, not a road course "
+                "(Track details can change it)")
+        elif kind == "oval":
+            # an NR2003 track file can call a Daytona / Talladega class track a plain speedway: it would race without the draft
+            bank = banking_under(pr, pts)
+            if G.oval_kind(pts, d["info"].get("length_mi"), bank, d["line"].get("open_gap")) == "superspeedway":
+                kind = d["info"]["kind"] = "superspeedway"
+                log("long and steeply banked like Daytona, Talladega or today's Atlanta: taken as a superspeedway (pack racing), not a "
+                    "plain oval (Track details can change it)")
+        if kind != "road" and not d["line"].get("open_gap") and G.one_way(pts)[0] > 60.0:
+            # stadium road courses filed under short tracks (GNC Stadium: 220 deg the other way): the oval base's AI only knows one side
+            log(f"the racing line turns both ways ({G.one_way(pts)[0]:.0f} deg the other way in a lap): taken as a road course, not "
+                f"{ {'short': 'a short track', 'oval': 'an oval', 'superspeedway': 'a superspeedway'}.get(kind, kind)} (Track details can "
+                "change it)")
+            kind = d["info"]["kind"] = "road"
         step = float(np.median(G.seg_lengths(pts)))
         rad = G.curvature_radius(pts, True, max(2, int(round(15.0 / step))))
         if kind == "road":
             v = G.road_speeds(rad, step)
         else:
-            bank = banking_under(pr, pts)
+            bank = banking_under(pr, pts) if bank is None else bank
             d["line"]["bank_deg"] = np.round(bank, 2).tolist()
             v = G.kind_speeds(kind, rad, bank, step)
             log(f"{kind} speeds on the surface's banking: {bank.min():.1f}..{bank.max():.1f} deg")

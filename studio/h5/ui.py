@@ -171,6 +171,11 @@ def build(pr, did, gp, out_dir, version, log=print):
     if abs(gs - 1.0) > 1e-4:
         lines += ["# gearing for this track's top speed: the base track's final drive x this (player's base setup + AI cars, every series)",
                   f"setup.gear_scale = {gs:.4f}"]
+    ck = gp.get("checks") or {}
+    if ck.get("base_lap_m") and ck.get("base_cup_lap") and ck.get("cup_lap"):
+        lines += ["# this lap against the base track's: laps on a tank and on a set of tires, and the lap time the speed rating (Auto",
+                  "# difficulty) is measured against, come from the base's data and are per lap",
+                  f"laps.scale = {ck['base_lap_m'] / gp['lap_m']:.4f}", f"laptime.scale = {ck['cup_lap'] / ck['base_cup_lap']:.4f}"]
     from . import aitune
     ai = aitune.slot_lines(pr.d, did)
     if ai:

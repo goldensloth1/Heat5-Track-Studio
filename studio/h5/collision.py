@@ -4,8 +4,9 @@ Sets: road (racing surface), berm (kerbs), apron (apron, pit road, pit stalls, p
 (layer 11), plane (catch plane under the lowest road). Each set later goes on one of the base's MeshColliders with the base's
 physic material of that name (Track / Berm / Apron / Grass / Sand PhysicMaterial; builder.py falls back where a base lacks one).
 Rules from the hand-made ports:
-- ground triangles face up (St. Pete), steep ground triangles (|n.y| < 0.5: kerb sides, banks) go to the wall set;
-- wall triangles are written double-sided (both windings): source walls facing away from the track collide too;
+- ground triangles face up (St. Pete), steep ground triangles (|n.y| < 0.5: banks, high ledges) go to the wall set,
+  the sides of kerbs a wheel climbs do not (walls.high_steps);
+- wall triangles are written double-sided (source walls facing away from the track collide too), without flat tops (walls.py);
 - where a source has visual terrain but no physics under it (AC tracks: hills, verges), the visual ground within 60 m of the racing line
   becomes grass 5 cm lower (Laguna Seca: two reachable strips had no ground);
 - world y offset: Heat 5's terrain ray starts at y = 100 and reaches 200 m, so the roads must sit well inside (y_off below).
@@ -91,6 +92,22 @@ def _weld(P):
     return u.astype(np.float32), T.astype(np.int32)
 
 
+def face_up(V, T):
+    """Ground triangles after their corners were moved (rounded to the mm by _weld, clustered by shrink_grass): slivers that
+    collapsed to a line or stand upright now are left out, those that tipped over are turned back up. Kerbs modelled in thin strips
+    lose enough of them that way to fail the build's own check ("ground collider ... only 94% facing up", a user's track on the
+    Charlotte Roval, 1.0.4)."""
+    if not len(T):
+        return V, T
+    P = np.asarray(V, np.float32).astype(np.float64)[T]
+    n = np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0])
+    ln = np.linalg.norm(n, axis=1)
+    keep = (ln > 1e-8) & (np.abs(n[:, 1]) > 0.02 * ln)
+    T = np.where((n[:, 1] < 0)[:, None], T[:, [0, 2, 1]], T)[keep]
+    used, inv = np.unique(T, return_inverse=True)
+    return V[used], inv.reshape(-1, 3).astype(np.int32)
+
+
 def build(pr, out_dir, log=print):
     from scipy.spatial import cKDTree
     band = _line_tree(pr)
@@ -123,7 +140,7 @@ def build(pr, out_dir, log=print):
     if len(ys) and float(np.ptp(ys)) > 190.0:
         raise RuntimeError(f"the drivable surfaces climb {np.ptp(ys):.0f} m: more than Heat 5's terrain ray reaches (200 m)")
     sets = {k: [] for k in GROUND_SETS + ("wall",)}
-    vis = []
+    vis, sides = [], []
     for cls, P in pieces:
         P = to_h5(P, y_off)
         if cls is None:
@@ -135,7 +152,7 @@ def build(pr, out_dir, log=print):
         steep = np.abs(_normals(P)[:, 1]) < 0.5
         sets[cls].append(_up(P[~steep]))
         if steep.any():
-            sets["wall"].append(P[steep])
+            sides.append(P[steep])
     # visual terrain where the source has no physics (within 60 m of the racing line)
     line = to_h5(np.asarray(pr.d["line"]["points"] or [[0, 0, 0]], np.float64), y_off)
     phys = [np.concatenate(sets[k]) for k in GROUND_SETS if sets[k]]
@@ -171,16 +188,20 @@ def build(pr, out_dir, log=print):
     # nothing may hang over the drivable road: Heat 5 finds the ground with a ray straight down from y = 100, so a bridge deck,
     # gantry or banner with collision over the road becomes the "ground" and throws the car up / over; wall pieces hanging above
     # car height flip cars that touch them (Kentucky 0.1.3). Roads over roads (crossovers) are kept and reported (multi-level).
+    if sides:
+        from . import walls
+        ground = [np.concatenate(sets[k]) for k in GROUND_SETS if sets[k]]
+        high = walls.high_steps(np.concatenate(sides), np.concatenate(ground) if ground else None, log)
+        if len(high):
+            sets["wall"].append(high)
     _clear_overhead(pr, sets, y_off, log)
-    # walls work from both sides: Unity only hits a triangle from its front, and AC wall meshes often face away from the track
-    # (rt_bathurst 2026-11-30: 96 % faced outward and cars drove through every wall); every wall triangle also goes in reversed
     if sets["wall"]:
-        W = np.concatenate(sets["wall"])
-        sets["wall"] = [W, W[:, [0, 2, 1]]]
+        from . import walls
+        sets["wall"] = [walls.clean(walls.not_loose(np.concatenate(sets["wall"]), line, log), log)]           # both sides, no flat tops
     out = {}
     for k, lst in sets.items():
         P = np.concatenate([x for x in lst if len(x)]) if any(len(x) for x in lst) else np.zeros((0, 3, 3))
-        out[k + "_v"], out[k + "_t"] = _weld(P)
+        out[k + "_v"], out[k + "_t"] = _weld(P) if k == "wall" else face_up(*_weld(P))
         log(f"  collision {k}: {len(out[k + '_v'])} verts, {len(out[k + '_t'])} tris")
     if not len(out["road_t"]):
         raise RuntimeError("no racing-surface collision: give the road meshes the 'Racing surface' type (Surfaces step)")
@@ -230,7 +251,7 @@ def shrink_grass(out_dir, max_verts, log=print):
             NT = NT[(NT[:, 0] != NT[:, 1]) & (NT[:, 1] != NT[:, 2]) & (NT[:, 0] != NT[:, 2])]
             NT = np.unique(NT, axis=0)                  # the same triangle twice after clustering: once
             used, NT = np.unique(NT, return_inverse=True)
-            new[k] = (NV[used].astype(np.float32), NT.reshape(-1, 3).astype(np.int32))
+            new[k] = face_up(NV[used].astype(np.float32), NT.reshape(-1, 3).astype(np.int32))
         n = sum(len(v) for v, _ in new.values())
         if n + 4 <= max_verts:
             break

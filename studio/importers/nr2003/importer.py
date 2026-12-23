@@ -38,29 +38,35 @@ SURFACE_MAP = [
 ]
 
 
+SEEN = 8               # alpha from which a pixel's own colour counts (below it the pixel is invisible and its colour is filler)
+
+
 def bleed(rgba, passes=12):
-    """Spread the colour of opaque pixels into transparent ones (DXT1 stores them black): mipmaps and filtering then
-    don't darken the edges of trees / fences / billboards."""
+    """Spread the colour of visible pixels into the invisible ones around them (DXT1 stores those black): mipmaps and filtering
+    then don't darken the edges of trees / fences / billboards. A pixel that can be seen at all keeps its own colour, and so does
+    one too far from any visible pixel: until 1.0.4 everything under half alpha was repainted from the solid pixels, which turned a
+    faint glow with no solid pixel at all (NR2003's light cones: white, alpha 0 - 46) black."""
     a = rgba[:, :, 3]
     if a.min() > 250:
         return rgba
-    out = rgba.astype(np.float32)
-    known = a >= 128
-    col = out[:, :, :3] * known[..., None]
-    w = known.astype(np.float32)
+    known = a >= SEEN
+    col = rgba[:, :, :3].astype(np.float32) * known[..., None]
+    H, W = known.shape
     for _ in range(passes):
-        if known.all():
+        # the transparent pixels with an opaque neighbour (left, right, up, down; the picture wraps) take the mean of those
+        # neighbours. Only that one-pixel rim is worked out each pass, with the sums made in the order they always were, so
+        # the picture is the same to the last bit (whole-picture shifts took 23 of the 29 s Knoxville's textures need)
+        y, x = np.nonzero(~known & (np.roll(known, 1, 1) | np.roll(known, -1, 1) | np.roll(known, 1, 0) | np.roll(known, -1, 0)))
+        if not len(y):
             break
-        s = np.zeros_like(col); n = np.zeros_like(w)
-        for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0)):
-            s += np.roll(np.roll(col, dy, 0), dx, 1)
-            n += np.roll(np.roll(w, dy, 0), dx, 1)
-        grow = (~known) & (n > 0)
-        col[grow] = s[grow] / n[grow][:, None]
-        w[grow] = 1.0
-        known = known | grow
+        s, n = np.zeros((len(y), 3), np.float32), np.zeros(len(y), np.float32)
+        for yy, xx in ((y, (x - 1) % W), (y, (x + 1) % W), ((y - 1) % H, x), ((y + 1) % H, x)):
+            s += col[yy, xx]
+            n += known[yy, xx]
+        col[y, x] = s / n[:, None]
+        known[y, x] = True
     res = rgba.copy()
-    fill = a < 128
+    fill = (a < SEEN) & known                     # invisible pixels a visible neighbour's colour has reached
     res[fill, :3] = np.clip(col[fill], 0, 255).astype(np.uint8)
     return res
 
@@ -195,6 +201,24 @@ PAVED = (1, 2, 3)        # asphalt, concrete / second asphalt, paint
 KIND_KEY = {4: "GRASS", 6: "GRASS", 5: "DIRT", 7: "SAND", 12: "KERB"}
 
 
+def stall_side(pit_lane):
+    """Which side of the pit lane line the stalls are on, from a track.ini [ pit_lane_N ] section.
+    lane_on_right = 1: the stalls are on the right of the line, 0: on its left.  So on all 59 pit lanes of 51 tracks
+    (44 with 0, 15 with 1; stall dlat against the dlat of pit0.lp / pit1.lp at each stall).  Not set = right, as before.
+    (Until 1.0.4 a 0 was read as "not set", so every track came out "right".)"""
+    lor = INI.num(pit_lane, "lane_on_right", None)
+    return "right" if lor is None or int(lor) else "left"
+
+
+def camera_files(names, ptf_name, loose=()):
+    """The folder's .cam files, the one NR2003 loads first: it is named like the track file (Texas 2020's .dat still holds
+    "Texas 2017 Spring.cam", which sorts before the track's own loose Texas_2020.cam and was the one read until 1.0.4),
+    then a loose file before one in the .dat, then by name."""
+    own = os.path.splitext(ptf_name or "")[0].lower() + ".cam"
+    cams = sorted(n for n in names if n.lower().endswith(".cam"))
+    return sorted(cams, key=lambda n: (n.lower() != own, n.lower() not in loose))
+
+
 def strip_key(sf):
     """F_Section -> project surface key. `surface` is the zone (1 track, 2 pit lane, 3 off track, 4 pit stalls, 5 apron /
     second track surface, 0 unset), `surface_kind` the material (1 asphalt, 2 concrete, 3 paint, 4 grass, 5 dirt, 6 grass,
@@ -215,11 +239,77 @@ def strip_key(sf):
 
 def racing(f):
     """Is this F_Section strip part of the racing surface (paved, in the track zones)?"""
+    if "_road" in f.f:                       # classify() has looked at the whole track (dirt ovals, odd zones)
+        return f.f["_road"]
     return f.f["appearance"] is not None and f.f["surface"] in RACING and f.f["surface_kind"] in PAVED + (12,)
 
 
-def beyond_walls(cl, strip):
-    """Is a surface strip (seg<NNN>_f<k>) outside the walls nearest the track's reference line in its segment?"""
+LOOSE = ("GRASS", "DIRT", "SAND")     # unpaved surface keys
+
+
+def classify(cl, lp, log=print):
+    """{strip name: surface key} for every floor strip, decided with the AI line instead of strip by strip:
+    - strips past the walls nearest the LINE are not racing surface (the reference line, dlat 0, can lie 60 m away: Anderson)
+    - dirt / grass ovals (Knoxville, Chili Bowl, grass Martinsville): the line runs on unpaved strips, so the unpaved track zone is ROAD
+    - a strip the line itself runs along is ROAD whatever its zone says, and wherever its middle lies (Texas: the back straight's
+      inside lane is one 117 m wide strip that reaches far past the inside wall)
+    A track without an AI line (lp None) is read strip by strip as before: zones as coded, walls nearest the reference line."""
+    keys, under = {}, {}
+    n_seg = len(cl.segs)
+    for i, s in enumerate(cl.segs):
+        fs = s["node"].f["f_sections"]
+        for j in range(len(fs) - 1):
+            if fs[j].f["appearance"] is None:
+                continue
+            tex = fs[j].f["appearance"].f.get("texture")
+            keys[i, j] = strip_key(dict(surface=fs[j].f["surface"], surface_kind=fs[j].f["surface_kind"], texture=tex.f["file"] if tex else None))
+    own = dict(keys)                           # what each strip is by itself
+    mid = {i: 0.0 for i in range(n_seg)}
+    per_seg = np.zeros(n_seg, int)
+    share, dirt = 0.0, False
+    if lp is not None and len(lp["dlong"]):
+        lat0, dl0 = np.asarray(lp["dlat"], float), np.asarray(lp["dlong"], float)
+        # the line's own points (every 3 m) and one in the middle of every segment: a segment shorter than the line's step holds no
+        # point of its own (Daytona RC's bus stop is 1 - 3 m segments: every other one stayed apron under the line)
+        cen = np.array([s["s0"] + s["length"] / 2 for s in cl.segs])
+        dl = np.r_[dl0, cen]
+        lat = np.r_[lat0, np.interp(cen, dl0, lat0, period=float(cl.length))]
+        k, tt = cl.locate(dl)
+        k[len(dl0):] = np.arange(n_seg)
+        loose = 0
+        for n, (i, t, y) in enumerate(zip(k, tt, lat)):
+            fs = cl.segs[i]["node"].f["f_sections"]
+            b = [f.f["dlat"][0] + (f.f["dlat"][1] - f.f["dlat"][0]) * t for f in fs]
+            for j in range(len(fs) - 1):
+                if (i, j) in keys and min(b[j], b[j + 1]) <= y <= max(b[j], b[j + 1]):
+                    under.setdefault((i, j), []).append(n)
+                    loose += n < len(dl0) and keys[i, j] in LOOSE
+                    break
+        share = loose / max(len(dl0), 1)        # of the line's own points: the extra ones would count short segments twice
+        dirt = share > 0.25
+        per_seg = np.bincount(k, minlength=n_seg)
+        sums = np.bincount(k, weights=lat, minlength=n_seg)
+        mid = {i: float(sums[i] / per_seg[i]) for i in range(n_seg)}
+    for (i, j), key in list(keys.items()):
+        fs = cl.segs[i]["node"].f["f_sections"]
+        zone = fs[j].f["surface"]
+        if dirt and zone in RACING and key in LOOSE:
+            key = "ROAD"
+        on_line = len(under.get((i, j), ())) > 0.4 * max(per_seg[i], 1)
+        if on_line and key in ("ROAD", "APRON", "PIT", "PITSTALL"):
+            key = "ROAD"
+        elif key == "ROAD" and beyond_walls(cl, {"name": f"seg{i:03d}_f{j}"}, mid[i]):
+            # asphalt past the track's walls (Pyongyang's infield / paddock) is apron; grass and dirt there stay what they are
+            key = own[i, j] if own[i, j] in LOOSE else "APRON"
+        keys[i, j] = key
+        fs[j].f["_road"] = key == "ROAD" or (key == "KERB" and zone in RACING)
+    if dirt:
+        log(f"unpaved racing surface: {share * 100:.0f}% of the AI line runs on dirt / grass: the track zone becomes racing surface")
+    return {f"seg{i:03d}_f{j}": v for (i, j), v in keys.items()}
+
+
+def beyond_walls(cl, strip, line=0.0):
+    """Is a surface strip (seg<NNN>_f<k>) outside the walls nearest the AI line (dlat `line`) in its segment?"""
     import re as _re
     m = _re.match(r"seg(\d+)_f(\d+)", strip.get("name") or "")
     if not m:
@@ -233,12 +323,111 @@ def beyond_walls(cl, strip):
     if fi + 1 >= len(fs):
         return False
     mid = (sum(fs[fi].f["dlat"]) + sum(fs[fi + 1].f["dlat"])) / 4.0
-    walls = [sum(w.f["dlat"]) / 2.0 for w in node.f.get("w_sections") or []]
-    right = [x for x in walls if x < 0.0]
-    left = [x for x in walls if x > 0.0]
+    walls = [sum(w.f["dlat"]) / 2.0 for w in node.f.get("w_sections") or [] if w is not None]
+    right = [x for x in walls if x < line]
+    left = [x for x in walls if x > line]
     lo = max(right) if right else -1e9
     hi = min(left) if left else 1e9
     return not (lo - 0.5 <= mid <= hi + 0.5)
+
+
+# Heat 5's own pit lanes, measured on its 30 asphalt tracks (PitLine1 against WallEntry1 / WallExit1; work/agents/pit-lane-range):
+# the lane starts 61 - 605 m before the entry wall (Talladega 605 m; at most 28% of the lap, Gateway) and ends 36 - 918 m after the
+# exit wall (Las Vegas 918 m; at most 38%, Kentucky); it covers 16 - 82% of the lap (Bristol, Richmond), its two ends joining the
+# track up to 91% of a lap apart. NR2003's merge points are the same idea (where cars leave / are back on the racing line: Kansas
+# 753 / 830 m against Heat 5's own Kansas 366 / 850 m), so they are kept, inside that envelope.
+RUN_IN_MOST = (600.0, 0.30)      # metres, share of the lap
+RUN_OUT_MOST = (920.0, 0.40)
+RUN_IN_DEFAULT, RUN_OUT_DEFAULT = 250.0, 400.0     # no merge point in track.ini: about the median of the stock lanes
+SF_PAST = 40.0                   # the lane crosses the S/F line (dlong 0) with at least this much on both sides
+
+
+def pit_range(a, b, start, end, lap, most=0.85):
+    """(from, to) dlong of the part of NR2003's pit line that becomes the pit lane.
+
+    pit0.lp is a whole lap; merge_to (a) / merge_from (b) are where cars leave and rejoin the racing line, pit_lane_start / end the
+    pit road itself (speed limit). The pit road always stays; the run-in before it and the run-out after it are NR2003's, but
+    - a merge point just inside the pit road counts as no run (it is not most of a lap away),
+    - never longer than Heat 5's own lanes (RUN_IN_MOST / RUN_OUT_MOST): Autumn Hill merges 1.35 km before its pits, Coca Cola
+      2.7 km after them,
+    - the whole lane at most `most` of a lap, cut evenly: the merges can lie over a lap apart (Anderson leaves the track at 300,
+      pits from 445 round past S/F to 263 and joins at 323 = 828 m on an 805 m lap, read as a 23 m lane until 1.0.4; CMS 640 -> 669),
+    - long enough to cross the S/F line, which Heat 5 needs (Chili Bowl's ends 20 m before it, Wall Stadium's 117 m), when that
+      fits inside the same envelope."""
+    if not lap or start is None or end is None:
+        return a, b
+    core = (end - start) % lap
+    before = (start - a) % lap if a is not None else RUN_IN_DEFAULT
+    after = (b - end) % lap if b is not None else RUN_OUT_DEFAULT
+    if before > max(lap - core, 0.6 * lap):    # the merge point lies just inside the pit road, not most of a lap before it
+        before = 0.0
+    if after > max(lap - core, 0.6 * lap):
+        after = 0.0
+    most_in, most_out = min(RUN_IN_MOST[0], RUN_IN_MOST[1] * lap), min(RUN_OUT_MOST[0], RUN_OUT_MOST[1] * lap)
+    before, after = min(before, most_in), min(after, most_out)
+    room = max(0.0, most * lap - core)
+    if before + after > room:
+        before = min(before, max(room / 2, room - after))
+        after = min(after, room - before)
+    # S/F (dlong 0 = lap): inside the lane with SF_PAST m to spare, by lengthening the end that is nearer to it
+    u0 = (start - before) % lap
+    total = before + core + after
+    if u0 + total < lap + SF_PAST or u0 > lap - SF_PAST:
+        if u0 > lap - SF_PAST:                 # starts just before the line
+            ways = [(SF_PAST - (lap - u0), 0.0)]
+        else:                                  # run on past the line, or start before it: the shorter way first
+            ways = sorted([(0.0, lap + SF_PAST - (u0 + total)), (u0 + SF_PAST, 0.0)], key=sum)
+        for more_in, more_out in ways:
+            if before + more_in <= most_in and after + more_out <= most_out and total + more_in + more_out <= 0.95 * lap:
+                before, after = before + more_in, after + more_out
+                break
+    return (start - before) % lap, (end + after) % lap
+
+
+def pick_pit_lane(cfg, has, lap):
+    """N of the [ pit_lane_N ] section to port.  NR2003 tracks can have two: on the big ovals pit_lane_1 repeats a few stalls of the
+    same row (Kansas, Kentucky, Texas, Indianapolis, Pocono), on WKC short tracks it is a second stall row across the same pit road
+    (Oswego, Knoxville, Chili Bowl, Wall Stadium: lane_on_right 0 / 1, pit1.lp within 2 m of pit0.lp), and it can be a second pit
+    road with its own line.  Heat 5 has ONE pit lane and its S/F line must cross it: lane 0, unless lane 0's pit road proper does
+    not pass S/F and another lane with its own pit<N>.lp and stalls does."""
+    def passes_sf(sec):
+        s_, e_ = INI.num(sec, "pit_lane_start_dlong", None), INI.num(sec, "pit_lane_end_dlong", None)
+        return s_ is not None and e_ is not None and bool(lap) and (0.0 - s_) % lap < (e_ - s_) % lap
+    lanes = sorted(int(k[9:]) for k in cfg if re.match(r"pit_lane_\d+$", k))
+    if not lanes or passes_sf(cfg.get("pit_lane_0", {})):
+        return 0
+    for n in lanes:
+        sec = cfg[f"pit_lane_{n}"]
+        if n and passes_sf(sec) and has(f"pit{n}.lp") and len(INI.stalls(sec)) >= 2:
+            return n
+    return 0
+
+
+def dual_line(dlong, lat0, lat1, a, b, switch, lap, blend=15.0):
+    """dlat of a pit lane that uses BOTH pit lines (track.ini `dual_switch_dlong`: "Transition point between using line 0 and line 1").
+    Bristol with its two pit roads is one pit lane round the infield: pit0.lp runs through the back-stretch pit road and then stays on
+    the racing surface along the front stretch (28 m from the front stalls), pit1.lp is on the track along the back and runs through
+    the front pit road.  NR2003 drives line 0 from the pit entry to the switch and line 1 from there on, so that is the lane: line 0
+    from `a` to the switch, line 1 from the switch to `b`, blended over up to `blend` m either side where the two lines run together
+    (each line is discontinuous elsewhere, the dual_line<N>_ignorezone).  lat0 / lat1 = the two lines' dlat at `dlong`."""
+    dlong, lat0, lat1 = (np.asarray(x, np.float64) for x in (dlong, lat0, lat1))
+    off = np.mod(dlong - a, lap)
+    sw = (switch - a) % lap
+    if sw >= (b - a) % lap:                    # the switch is not on this stretch of lane: all of it is one line
+        return lat1.copy() if (a - switch) % lap < (switch - b) % lap else lat0.copy()
+    h = float(blend)
+    while h > 0 and np.abs(lat0 - lat1)[np.abs(off - sw) <= h].max(initial=0.0) > 2.0:
+        h -= 3.0
+    w = np.clip((off - sw + h) / (2 * h), 0.0, 1.0) if h > 0 else (off >= sw).astype(np.float64)
+    return lat0 * (1.0 - w) + lat1 * w
+
+
+def row_offsets(dlong, lap):
+    """Signed offsets (m) of every stall from the first along its row, added up stall to stall: the row may wrap S/F and may be
+    longer than half the lap (Anderson: 23 stalls over 605 m of an 805 m lap; offsets folded into +-half a lap put the far end
+    of the row on the wrong side of stall 0)."""
+    step = np.mod(np.diff(np.asarray(dlong, float)) + lap / 2, lap) - lap / 2
+    return np.r_[0.0, np.cumsum(step)]
 
 
 def edges(cl, dlong, line_dlat):
@@ -263,6 +452,8 @@ def edges(cl, dlong, line_dlat):
         # is the same asphalt code, which made a 150 m wide S/F gate)
         wl = []
         for w in cl.segs[i]["node"].f.get("w_sections") or []:
+            if w is None:
+                continue
             dw = w.f["dlat"][0] + (w.f["dlat"][1] - w.f["dlat"][0]) * tt
             wl.append(dw)
         right = [x for x in wl if x < dl - 0.5]
@@ -275,6 +466,56 @@ def edges(cl, dlong, line_dlat):
     return lo, hi
 
 
+def horizon_drop(parts, ground, margin=0.5):
+    """Metres to lower the horizon model so that none of it lies over the track.  NR2003 draws the horizon first, behind everything
+    whatever its height, so its flat ground may lie above the track: 3 - 7 m at Atlanta 2022, 2 - 4 m at Coca Cola Hump. In Heat 5 that
+    is a ceiling over the cars.  parts = [(positions (n, 3) Z up, triangles)], ground = points of the track's own surface."""
+    G_ = np.asarray(ground, np.float64).reshape(-1, 3)
+    G_ = G_[::max(1, len(G_) // 3000)]
+    over = -np.inf
+    for pos, idx in parts:
+        T = np.asarray(pos, np.float64)[np.asarray(idx, np.int64).reshape(-1, 3)]
+        if not len(T) or not len(G_):
+            continue
+        near_ = ((T[..., :2].min(1) <= G_[:, :2].max(0)) & (T[..., :2].max(1) >= G_[:, :2].min(0))).all(1)
+        for a, b, c in T[near_]:
+            v0, v1, v2 = b[:2] - a[:2], c[:2] - a[:2], G_[:, :2] - a[:2]
+            den = v0[0] * v1[1] - v1[0] * v0[1]
+            if abs(den) < 1e-6:
+                continue
+            u = (v2[:, 0] * v1[1] - v1[0] * v2[:, 1]) / den
+            w = (v0[0] * v2[:, 1] - v2[:, 0] * v0[1]) / den
+            on = (u >= 0) & (w >= 0) & (u + w <= 1)
+            if on.any():
+                over = max(over, float((a[2] + u * (b[2] - a[2]) + w * (c[2] - a[2]) - G_[:, 2])[on].max()))
+    return over + margin if over > -margin / 2 else 0.0
+
+
+def default_events(cup_laps, short, lap_m=0.0):
+    """The races of a fresh import: NR2003's default length for Cup, O'Reilly (Heat 5's Xfinity) 65 %, Truck 50 %, never more
+    than the game's own longest race (rule D-12: Bristol's 500 laps gave an O'Reilly race of 325).
+
+    Stages are the laps they END on, as everywhere in this studio (Track details, h5/ui.stages_of, Heat 5's stage1EndLap /
+    stage2EndLap): 25 % and 50 % of each race. Until 1.0.4 this wrote stage LENGTHS, two equal numbers (62, 62 for 250 laps):
+    Track details showed "Stage 1 = Stage 2", and the build, which wants two different end laps, fell back to exactly these
+    25 % / 50 %, so no built race changes (tests/test_nr2003_events.py)."""
+    try:
+        laps = int(cup_laps or 100)
+    except (TypeError, ValueError, OverflowError):
+        laps = 100
+    laps = max(1, laps)                              # default_event_laps = -1 in a track.ini is not a race
+
+    def race(key, name, n):
+        n = min(500 if key == "Cup" else 300, int(n))
+        s1, s2 = max(1, round(n * 0.25)), max(2, round(n * 0.5))
+        return {"enabled": True, "name": name, "laps": n, "stages": [s1, s2] if s2 < n else []}     # under 3 laps: no room for stages
+    cup = f"{short} {int(round(laps * lap_m / 1609.34 / 50.0) * 50) or laps}" if lap_m else f"{short} 300"
+    return {"Cup": race("Cup", cup, laps),
+            "OReilly": race("OReilly", f"{short} 200", max(10, round(laps * 0.65))),
+            "Truck": race("Truck", f"{short} 150", max(10, round(laps * 0.5))),
+            "ARCA": dict(race("ARCA", f"{short} 100", max(10, round(laps * 0.35))), stages=[])}     # not a Heat 5 series: never built
+
+
 def import_nr2003(store, folder, pid=None, log=print):
     from . import descriptors as DS
     folder = os.path.abspath(folder)
@@ -282,7 +523,7 @@ def import_nr2003(store, folder, pid=None, log=print):
     arc = LooseFirst(DatArchive(dat_path), folder)
     names = arc.names()
     # every track file may be loose in the folder or inside the .dat (New Smyrna keeps its .lp / .cam there); loose wins
-    ini_text = arc.read("track.ini").decode("latin-1") if arc.has("track.ini") else ""
+    ini_text = INI.decode(arc.read("track.ini")) if arc.has("track.ini") else ""
     cfg = INI.parse(ini_text)
     tr = cfg.get("track", {})
     name = tr.get("track_name") or os.path.basename(folder)
@@ -332,6 +573,9 @@ def import_nr2003(store, folder, pid=None, log=print):
         else:
             try:
                 mp = read_mip(arc.read(stored))
+                if mp.get("extra_levels"):
+                    log(f"  texture {mipname}: {mp['width']} x {mp['height']} as its header says; {mp['extra_levels']} larger "
+                        "level(s) after it are an older picture and are not used")
                 from PIL import Image
                 rel = "textures/" + re.sub(r"[^A-Za-z0-9_.-]", "_", os.path.splitext(mipname)[0]) + ".png"
                 Image.fromarray(bleed(mp["rgba"])).save(pr.tex_path(rel), "PNG", compress_level=3)
@@ -375,13 +619,14 @@ def import_nr2003(store, folder, pid=None, log=print):
     log(f"parsing {ptf_name} ...")
     ptf = DS.load_ptf(arc.read(ptf_name))
     cl = ptf.get("centerline")
+    rl_path = next((f for f in ("raceline.lp", "race.lp") if arc.has(f)), None)
+    line_lp = read_lp(arc.read(rl_path), float(cl.length)) if rl_path else None
+    strip_keys = classify(cl, line_lp, log)
     n_surf = 0
     for k, s in enumerate(ptf.get("surfaces", [])):
         pos = nr_to_ac(s["positions"])
         idx = face_up(pos, np.asarray(s["indices"], np.int64).reshape(-1, 3)).astype(np.uint32)
-        key = strip_key(s)
-        if key == "ROAD" and beyond_walls(cl, s):
-            key = "APRON"            # asphalt past the track's walls (Pyongyang's infield / paddock) is not racing surface
+        key = strip_keys.get(s.get("name")) or strip_key(s)
         ground = "grass" if key == "GRASS" else None
         mat = material_for(s.get("texture"), ground=ground)
         mid = add_mesh(pos, idx, None if s.get("normals") is None else nr_to_ac(s["normals"]), s.get("uvs"), mat)
@@ -401,6 +646,9 @@ def import_nr2003(store, folder, pid=None, log=print):
         mid = add_mesh(pos, idx, None, s.get("uvs"), material_for(s.get("texture")))
         add_obj(s.get("name") or f"decal {k}", mid, "track surface", render=True)
     log(f"track: {n_surf} surface pieces, {n_wall} wall pieces, {len(ptf.get('details', []))} decals")
+    if (ptf.get("repaired") or {}).get("uvs"):
+        log(f"  {ptf['repaired']['uvs']} track pieces store texture coordinates that are not numbers (a picture scale of 0): "
+            "set from their other corners")
 
     # ---------------------------------------------------------------- trackside objects (.3do), instanced
     meshes_of = {}
@@ -426,6 +674,12 @@ def import_nr2003(store, folder, pid=None, log=print):
             except Exception as e:
                 log(f"  {fn}: {e}")
                 parts = []
+            fixed = collections.Counter()
+            for mpart in parts:
+                fixed.update(mpart.get("repaired") or {})
+            if fixed:
+                log(f"  {fn}: {fixed['normals']} normals and {fixed['uvs']} texture coordinates are not numbers in the file: "
+                    "worked out from the faces around them")
             lst = []
             for j, mpart in enumerate(parts):
                 if not len(mpart.get("indices", [])) or not mpart.get("default", True):
@@ -468,13 +722,17 @@ def import_nr2003(store, folder, pid=None, log=print):
     hz = next((n for n in names if n.lower() == "horiz.3do"), None)
     if hz:
         try:
-            for j, mpart in enumerate(DS.load_3do(arc.read(hz))):
-                if is_sky(mpart.get("texture")):
-                    continue             # NASCAR 26 has its own sky; a dome also hides the track in the editor
-                if len(mpart.get("indices", [])) and mpart.get("default", True):
-                    pos = nr_to_ac(mpart["positions"])
-                    mid = add_mesh(pos, np.asarray(mpart["indices"], np.uint32).reshape(-1, 3), None, mpart.get("uvs"), material_for(mpart.get("texture")))
-                    add_obj(f"horizon {j}", mid, "horizon", render=True)
+            # Heat 5 has its own sky; a dome also hides the track in the editor
+            hz_parts = [(j, m_) for j, m_ in enumerate(DS.load_3do(arc.read(hz)))
+                        if not is_sky(m_.get("texture")) and len(m_.get("indices", [])) and m_.get("default", True)]
+            drop = horizon_drop([(m_["positions"], m_["indices"]) for _, m_ in hz_parts],
+                                np.concatenate([np.asarray(s_["positions"]) for s_ in ptf.get("surfaces", [])]))
+            if drop:
+                log(f"  horizon: its ground lies over the track (NR2003 draws it behind everything): lowered by {drop:.1f} m")
+            for j, mpart in hz_parts:
+                pos = nr_to_ac(np.asarray(mpart["positions"], float) - [0.0, 0.0, drop])
+                mid = add_mesh(pos, np.asarray(mpart["indices"], np.uint32).reshape(-1, 3), None, mpart.get("uvs"), material_for(mpart.get("texture")))
+                add_obj(f"horizon {j}", mid, "horizon", render=True)
         except Exception as e:
             log(f"  horizon: {e}")
     log(f"trackside objects: {n_tso} placements of {len(meshes_of)} models" + (f"; missing models: {dict(skipped)}" if skipped else ""))
@@ -504,10 +762,13 @@ def import_nr2003(store, folder, pid=None, log=print):
         return nr_to_ac(p)
 
     lap = float(cl.length) if hasattr(cl, "length") else (length_m or 0.0)
-    rl_path = next((f for f in ("raceline.lp", "race.lp") if arc.has(f)), None)
     nr_speed = None
+
+    def line_at(dlong):
+        """dlat of the AI line there (0 = the reference line when the track has no line)."""
+        return float(np.interp(dlong % lap, line_lp["dlong"], line_lp["dlat"], period=lap)) if line_lp and lap else 0.0
     if rl_path:
-        lp = read_lp(arc.read(rl_path), lap)
+        lp = line_lp
         pts = xyz(lp["dlong"], lp["dlat"])
         d["line"]["points"] = np.round(pts, 3).tolist()
         nr_speed = lp["speed"]
@@ -517,23 +778,41 @@ def import_nr2003(store, folder, pid=None, log=print):
             d["line"]["left"] = np.round(np.maximum(hi - lp["dlat"], 0.5), 2).tolist()
             d["line"]["right"] = np.round(np.maximum(lp["dlat"] - lo, 0.5), 2).tolist()
         log(f"AI line {os.path.basename(rl_path)}: {len(pts)} points every {lp['step']:.1f} m")
-    pl = cfg.get("pit_lane_0", {})
-    if arc.has("pit0.lp") and lap:
-        lp = read_lp(arc.read("pit0.lp"), lap)
+    n_pl = pick_pit_lane(cfg, arc.has, lap)
+    pl = cfg.get(f"pit_lane_{n_pl}", {})
+    pit_lp = f"pit{n_pl}.lp" if arc.has(f"pit{n_pl}.lp") else "pit0.lp"
+    if n_pl:
+        log(f"pit lane: track.ini's pit_lane_{n_pl} taken (pit_lane_0 does not pass the start / finish line, which Heat 5 needs)")
+    if arc.has(pit_lp) and lap:
+        lp = read_lp(arc.read(pit_lp), lap)
         a = INI.num(pl, "merge_to_pit_line_dlong", None) or INI.num(cfg.get("ai_track", {}), "pace_merge_to_pit_line_dlong", None)
         b = INI.num(pl, "merge_from_pit_line_dlong", None) or INI.num(cfg.get("ai_track", {}), "pace_merge_from_pit_line_dlong", None)
         dl = lp["dlong"]
+        road = (INI.num(pl, "pit_lane_start_dlong", None), INI.num(pl, "pit_lane_end_dlong", None))
+        a, b = pit_range(a, b, road[0], road[1], lap)
         if a is not None and b is not None:
             sel = (dl >= a) | (dl <= b) if a > b else (dl >= a) & (dl <= b)
             order = np.argsort(np.where(dl >= a, dl - a, dl + lap - a)) if a > b else np.argsort(dl)
             idx = [i for i in order if sel[i]]
         else:
             idx = list(range(len(dl)))
-        lane = xyz(dl[idx], lp["dlat"][idx])
+        lat = lp["dlat"]
+        sw = INI.num(pl, "dual_switch_dlong", None)
+        if sw is not None and a is not None and b is not None and arc.has("pit0.lp") and arc.has("pit1.lp"):
+            # one pit lane on two pit lines (Bristol's front and back pit roads): line 0 up to the switch, line 1 after it
+            two = [read_lp(arc.read(f), lap) for f in ("pit0.lp", "pit1.lp")]
+            lat = dual_line(dl, *(np.interp(dl, q["dlong"], q["dlat"], period=lap) for q in two), a, b, sw % lap, lap)
+            pit_lp = f"pit0.lp + pit1.lp (track.ini: both lines make this lane, line 1 from dlong {sw:.0f})"
+        lane = xyz(dl[idx], lat[idx])
         d["pit"]["lane"] = np.round(lane, 3).tolist()
-        log(f"pit lane pit0.lp: {len(lane)} points (dlong {a} -> {b})")
+        log(f"pit lane {pit_lp}: {len(lane)} points (dlong {a} -> {b})")
+        if None not in road and len(lane):
+            # the pit road itself (NR2003's speed limit lines): where Heat 5's pit wall boxes go, not at the ends of the run-in / out
+            zone = xyz(np.array(road) % lap, np.interp(np.array(road) % lap, dl, lat, period=lap))
+            d["pit"]["zone"] = {"entry": np.round(zone[0], 3).tolist(), "exit": np.round(zone[1], 3).tolist()}
+            log(f"pit road (speed limit) dlong {road[0]:.0f} -> {road[1]:.0f}; run-in {(road[0] - a) % lap:.0f} m, run-out {(b - road[1]) % lap:.0f} m")
     d["pit"]["speed_limit_mph"] = INI.num(pl, "speed_limit_mph", 45.0) or 45.0
-    d["pit"]["side"] = "right" if int(INI.num(pl, "lane_on_right", 1) or 1) else "left"
+    d["pit"]["side"] = stall_side(pl)
     def slots(S):
         """track.ini `dlong dlat angle` rows -> [{p, yaw}]: on the surface, turned `angle` radians from the track's
         direction (+ = towards the left; New Smyrna's stalls follow a pit road that bends away from the track)."""
@@ -548,7 +827,7 @@ def import_nr2003(store, folder, pid=None, log=print):
         if len(S) < MIN_STALLS:
             # NASCAR 26 fields need a stall per car: same stall row (dlong span, dlat), more stalls closer together
             d0 = S[0, 0]
-            rel = np.mod(S[:, 0] - d0 + lap / 2, lap) - lap / 2          # signed offsets from stall 0 (row may wrap S/F)
+            rel = row_offsets(S[:, 0], lap)                              # signed offsets from stall 0 (the row may wrap S/F)
             a_, b_ = rel.min(), rel.max()
             dl = np.linspace(b_, a_, MIN_STALLS) if rel[-1] < rel[0] else np.linspace(a_, b_, MIN_STALLS)
             S = np.stack([np.mod(d0 + dl, lap), np.interp(dl, np.sort(rel), S[np.argsort(rel), 1]),
@@ -560,18 +839,19 @@ def import_nr2003(store, folder, pid=None, log=print):
     if grid and lap:
         d["grid"] = slots(np.array([[g[0] % lap, g[1], g[2] if len(g) > 2 else 0.0] for g in grid]))
     if lap:
-        lo, hi = edges(cl, np.array([0.0]), np.array([0.0]))
+        lo, hi = edges(cl, np.array([0.0]), np.array([line_at(0.0)]))
         a, b = xyz([0.0], [hi[0]])[0], xyz([0.0], [lo[0]])[0]
         d["sf"] = {"l": np.round(a, 3).tolist(), "r": np.round(b, 3).tolist()}
     # TV cameras (<track>.cam): each covers the stretch from its switch-in point to the next camera's
-    cams = sorted(n for n in names if n.lower().endswith(".cam"))
+    cams = camera_files(names, ptf_name, arc.loose)
     if cams and lap:
         from .cam import read_cam
-        sets = read_cam(arc.read(cams[0]), lap)
+        cam_info = {}
+        sets = read_cam(arc.read(cams[0]), lap, cam_info)
         for si, cs in enumerate(sets):
             for j, c in enumerate(cs):
                 p = xyz([c["dlong"]], [c["dlat"]], c["height"])[0]
-                aim = xyz([c["dlong"]], [0.0])[0]
+                aim = xyz([c["dlong"]], [line_at(c["dlong"])])[0]
                 f = aim - p
                 f = f / max(np.linalg.norm(f), 1e-9)
                 nxt = cs[(j + 1) % len(cs)]
@@ -579,17 +859,15 @@ def import_nr2003(store, folder, pid=None, log=print):
                                      "fov": round(max(8.0, min(60.0, 60.0 * c["zoom"] * 4)), 1),
                                      "in": round(((c["dlong"] + c["switch"]) % lap) / lap, 4),
                                      "out": round(((nxt["dlong"] + nxt["switch"]) % lap) / lap, 4)})
-        log(f"TV cameras {os.path.basename(cams[0])}: {sum(len(c) for c in sets)} in {len(sets)} sets")
+        log(f"TV cameras {os.path.basename(cams[0])}: {' + '.join(str(len(c)) for c in sets) or 0} in {len(sets)} sets"
+            + ("" if cam_info.get("layout") == "records" else
+               f" (a camera file layout that is not known, version {cam_info.get('version')}: cameras found by their signature, some may be missing)")
+            + (f"; {cam_info['skipped']} with values that are not numbers left out" if cam_info.get("skipped") else ""))
     sd = INI.floats(tr.get("starter_decision", ""))
     if sd and lap:
         d["settings"]["starter_decision"] = [round((lap - sd[0]) % lap, 1), round((lap - sd[1]) % lap, 1)]
     # races: NR2003's default length for Cup, shorter support races
-    laps = int(INI.num(tr, "default_event_laps", 100) or 100)
-    short = info["short"]
-    d["events"] = {"Cup": {"enabled": True, "name": f"{short} {int(round(laps * lap / 1609.34 / 50.0) * 50) or laps}" if lap else f"{short} 300", "laps": laps, "stages": [round(laps * 0.25), round(laps * 0.25)]},
-                   "OReilly": {"enabled": True, "name": f"{short} 200", "laps": max(10, round(laps * 0.65)), "stages": [round(laps * 0.18), round(laps * 0.18)]},
-                   "Truck": {"enabled": True, "name": f"{short} 150", "laps": max(10, round(laps * 0.5)), "stages": [round(laps * 0.14), round(laps * 0.14)]},
-                   "ARCA": {"enabled": True, "name": f"{short} 100", "laps": max(10, round(laps * 0.35)), "stages": []}}
+    d["events"] = default_events(INI.num(tr, "default_event_laps", 100), info["short"], lap)
     # line speeds from the line's shape (the editor can tune them)
     if d["line"]["points"] and nr_speed is not None:
         d["line"]["speed"] = np.round(nr_speed, 3).tolist()       # kept by finish_common as the "source" reference curve

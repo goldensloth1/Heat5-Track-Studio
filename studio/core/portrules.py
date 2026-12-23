@@ -8,7 +8,6 @@ starter zone [45, 25]).
 """
 import os
 import re
-import struct
 
 import numpy as np
 
@@ -295,13 +294,7 @@ def _aabb(pr, ref, cache):
     if ref in cache:
         return cache[ref]
     try:
-        with open(pr.store.path("mesh", ref), "rb") as f:
-            hd = f.read(48)
-        if hd[:4] == b"TSM2":
-            bb = np.array(struct.unpack_from("<6f", hd, 20), np.float64).reshape(2, 3)
-        else:
-            m = pr.store.mesh(ref)
-            bb = np.array([m.pos.min(0), m.pos.max(0)], np.float64)
+        bb = pr.store.aabb(ref)                # from the file's header, read once per mesh (store.py)
     except Exception:
         bb = None
     cache[ref] = bb
@@ -383,6 +376,13 @@ def collision_soup(pr):
     return out
 
 
+def _soup(c):
+    """collision_soup once per run of the checks (P-60, P-61 and P-62 each built it again: every collision mesh read 3 times)."""
+    if "soup" not in c._c:
+        c._c["soup"] = collision_soup(c.pr)
+    return c._c["soup"]
+
+
 def _is_wall(tr, key):
     return bool(((tr.get("surfaces") or {}).get(key) or {}).get("wall")) or key == "WALL"
 
@@ -428,7 +428,7 @@ def p60(c):
     ln = _line(c)
     if not ln.ok:
         return
-    soup = c._c.setdefault("soup", collision_soup(c.pr))
+    soup = _soup(c)
     hits = {}
     from scipy.spatial import cKDTree
     kd = cKDTree(ln.P[:, [0, 2]])
@@ -482,7 +482,7 @@ def p61(c):
     ln = _line(c)
     if not ln.ok:
         return
-    soup = c._c.setdefault("soup", collision_soup(c.pr))
+    soup = _soup(c)
     hits = {}
     for n, p, tri in soup:
         if not _is_wall(c.track, n["collision"]) or not len(tri):
@@ -516,7 +516,7 @@ def p62(c):
     ln = _line(c)
     if not ln.ok:
         return
-    soup = c._c.setdefault("soup", collision_soup(c.pr))
+    soup = _soup(c)
     lane = np.asarray((c.track.get("pit") or {}).get("lane") or [], np.float64).reshape(-1, 3)
     from scipy.spatial import cKDTree
     kl = cKDTree(lane[:, [0, 2]]) if len(lane) >= 2 else None

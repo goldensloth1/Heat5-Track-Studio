@@ -23,6 +23,7 @@ Public API: parse(), load_3do(), load_ptf(), Centerline.dlong_dlat_to_xyz().
 """
 import math
 import struct
+import sys
 
 import numpy as np
 
@@ -175,13 +176,15 @@ class _Reader:
         cid = struct.unpack_from("<I", self.d, pos + 4)[0]
         return cid in self.classes or cid == nxt + 1
 
-    def obj(self):
+    def begin(self):
+        """Read a pointer up to the object's own fields.  -> (node, fn): for a new object fn is its class reader, still to
+        be run on node.f; for a null pointer (node None) or an object already read fn is None."""
         start = self.o
         oid = self.u32()
         if oid == 0:
-            return None
+            return None, None
         if oid in self.objs:
-            return self.objs[oid]
+            return self.objs[oid], None
         cid = self.u32()
         if cid not in self.classes:
             n = self.u32()
@@ -195,9 +198,14 @@ class _Reader:
             raise ParseError(f"no reader for class {cls!r} (object {oid} at {start:#x})")
         node = Node(cls, oid, start)
         self.objs[oid] = node
-        self.stack.append(node)
-        fn(self, node.f)
-        self.stack.pop()
+        return node, fn
+
+    def obj(self):
+        node, fn = self.begin()
+        if fn is not None:
+            self.stack.append(node)
+            fn(self, node.f)
+            self.stack.pop()
         return node
 
     def where(self):
@@ -363,12 +371,29 @@ def _rd_vertexlist(r, f):
 
 
 def _rd_prim(r, f):
-    _base(r, f)
-    f["prim_version"] = r.u32()
-    f["next"] = r.obj()                       # next primitive of the same geometry
-    f["prim_flags"] = r.u32()
-    f["count"] = r.u32()
-    f["indices"] = r.iarr()
+    """A primitive holds the next one of the same geometry in the middle of its own fields:
+        base, version, [the next primitive, whole], flags, count, indices
+    so a geometry of n strips is n objects deep (241 in one model of the 6,330 looked at).  The chain is read in a loop,
+    not by one call inside the other: Python allows about 480 that way, and a bigger model must not be lost to that."""
+    chain = [f]
+    while True:
+        cur = chain[-1]
+        _base(r, cur)
+        cur["prim_version"] = r.u32()
+        node, fn = r.begin()                  # next primitive of the same geometry
+        cur["next"] = node
+        if fn is None:
+            break
+        if fn is not _rd_prim:                # something else than a primitive (not seen): read it the ordinary way
+            r.stack.append(node)
+            fn(r, node.f)
+            r.stack.pop()
+            break
+        chain.append(node.f)
+    for cur in reversed(chain):
+        cur["prim_flags"] = r.u32()
+        cur["count"] = r.u32()
+        cur["indices"] = r.iarr()
 
 
 _READERS["TriListDescriptor"] = _rd_prim
@@ -395,6 +420,36 @@ def _rd_appnode(r, f):
     f["app_node_version"] = r.u32()
     f["app_kind"] = r.u32()                   # 1 = lighting text, 2 = environment map text
     f["text"] = r.string()
+    f["child"] = r.obj()
+
+
+@_reader("SelfLightingDescriptor")
+def _rd_selflighting(r, f):
+    """A node whose child is drawn with its own light (Monaco 2016's dayjumbo.3do: the video screen, 50 animation frames).
+    Layout from that one model (both copies end exactly at the end of the file): node, u32 version 1, three bytes (0, 0, 1),
+    nine doubles (1 1 1, 1 1 1, 0.7 0.7 0.7: three colours), the child.  What each byte and colour does is not worked out;
+    another version is refused rather than misread."""
+    _node(r, f)
+    f["sl_version"] = r.u32()
+    if f["sl_version"] != 1:
+        raise ParseError(f"SelfLighting version {f['sl_version']} is not known (1 is) at {r.o - 4:#x}")
+    f["sl_flags"] = (r.u8(), r.u8(), r.u8())
+    f["sl_colours"] = r.f64(9)
+    f["child"] = r.obj()
+
+
+@_reader("BillboardDescriptor")
+def _rd_billboard(r, f):
+    """A picture NR2003 turns to face the camera (Monaco 2016 RN's lamp01a.3do / light2.3do: the glow of a street lamp).
+    Layout from that one model: node, u32 version 1, three doubles = where the child's origin stands in the parent's frame
+    (0, 0.04, 8.394: the lamp's head, the post is 8.68 m high and the 2.9 m glow picture is centred on its own origin),
+    three doubles = the axis it turns about (0, 0, 1), the child.  Another version is refused rather than misread."""
+    _node(r, f)
+    f["bb_version"] = r.u32()
+    if f["bb_version"] != 1:
+        raise ParseError(f"Billboard version {f['bb_version']} is not known (1 is) at {r.o - 4:#x}")
+    f["position"] = r.f64(3)
+    f["axis"] = r.f64(3)
     f["child"] = r.obj()
 
 
@@ -626,7 +681,12 @@ def _rd_wsection(r, f):
 # ------------------------------------------------------------------------------- parsing
 def parse(data):
     """Parse a whole .3do / .ptf buffer.  Returns (root Node, {objectId: Node}).
-    Raises ParseError unless the graph consumes the buffer exactly."""
+    Raises ParseError unless the graph consumes the buffer exactly (zero bytes after it are padding).
+
+    Padding: the SAME model is found with different numbers of zero bytes after its graph in different tracks (774 of the
+    1,125 models that occur more than once in 51 track archives: fence_cone.3do with 0 in Kentucky, 7 in Indianapolis, 28 in
+    Atlanta 2022), so those bytes are what a repacking tool left, not model data; no file has anything but zeros there.
+    (Until 1.0.4 more than 16 of them was an error, which lost six of Atlanta 2022's models.)"""
     r = _Reader(data)
     try:
         root = r.obj()
@@ -634,9 +694,11 @@ def parse(data):
         raise ParseError(f"ran out of data at {r.o:#x}: {e} | {r.where()}") from None
     except ParseError as e:
         raise ParseError(f"{e} | {r.where()}") from None
+    except RecursionError:
+        raise ParseError(f"objects nested too deep at {r.o:#x} (a chain of more than ~{sys.getrecursionlimit() // 2} primitives)") from None
     rest = r.d[r.o:]
-    if len(rest) > 16 or any(rest):          # newer tools end .3do files with 1 - 8 zero bytes (Pyongyang: all 90 models)
-        raise ParseError(f"parse stopped at {r.o:#x} of {len(r.d):#x}")
+    if any(rest):
+        raise ParseError(f"parse stopped at {r.o:#x} of {len(r.d):#x}: {len(rest)} bytes left, starting {rest[:16].hex(' ', -4)}")
     return root, r.objs
 
 
@@ -710,7 +772,67 @@ def _geometry_mesh(geom):
     ind = np.array(tris, np.uint32).reshape(-1, 3)
     if len(ind) and ind.max() >= n:
         raise ParseError(f"index {ind.max()} out of range ({n} vertices)")
-    return pos, nrm, uv, uv2, ind
+    # nothing that is not a number leaves the reader: the build writes normals and UVs into the game's mesh as they are
+    fixed = {}
+    if nrm is not None:
+        nrm, k = _finite_normals(pos, nrm, ind)
+        if k:
+            fixed["normals"] = k
+    if uv is not None:
+        uv, k = _finite_uvs(uv, ind)
+        if k:
+            fixed["uvs"] = k
+    if uv2 is not None:
+        uv2, _ = _finite_uvs(uv2, ind)
+    return pos, nrm, uv, uv2, ind, fixed
+
+
+def _finite_normals(pos, nrm, ind):
+    """(normals, how many were replaced).  A vertex normal that is not a number (IRP's scales.3do: 46 of 552 vertices; 23
+    vertex lists in 6,330 models) or has no length (121 vertices in 16 lists) is replaced by the normal of the triangles
+    around that vertex, on the side the model's own good normals lie (up when no triangle uses it).  Every other normal
+    is returned as it is."""
+    ok = np.isfinite(nrm).all(1)
+    ln = np.zeros(len(nrm))
+    ln[ok] = np.linalg.norm(nrm[ok], axis=1)
+    bad = ~ok | (ln < 1e-6)
+    if not bad.any():
+        return nrm, 0
+    acc = np.zeros((len(pos), 3))
+    if len(ind):
+        a, b, c = pos[ind[:, 0]], pos[ind[:, 1]], pos[ind[:, 2]]
+        fn = np.cross(b - a, c - a)
+        fn[~np.isfinite(fn).all(1)] = 0.0
+        for k in range(3):
+            np.add.at(acc, ind[:, k], fn)
+    dots = (acc[~bad] * nrm[~bad]).sum(1)
+    sign = -1.0 if (dots < 0).sum() > (dots > 0).sum() else 1.0      # the winding the good normals go with
+    new = acc[bad] * sign
+    length = np.linalg.norm(new, axis=1, keepdims=True)
+    new = np.where(length > 1e-12, new / np.where(length > 1e-12, length, 1.0), np.array([0.0, 0.0, 1.0]))
+    out = np.array(nrm, np.float64)
+    out[bad] = new
+    return out, int(bad.sum())
+
+
+def _finite_uvs(uv, ind):
+    """(uvs, how many were replaced).  A texture coordinate that is not a number (Monaco 2016's build003.3do: 8 of 234
+    vertices) becomes the mean of the vertices it shares a triangle with (0 when they are no numbers either)."""
+    bad = ~np.isfinite(uv).all(1)
+    if not bad.any():
+        return uv, 0
+    out = np.array(uv, np.float64)
+    out[bad] = 0.0
+    acc, cnt = np.zeros((len(uv), 2)), np.zeros(len(uv))
+    for k in range(3 if len(ind) else 0):
+        for j in (1, 2):
+            dst, src = ind[:, k], ind[:, (k + j) % 3]
+            m = bad[dst] & ~bad[src]
+            np.add.at(acc, dst[m], out[src[m]])
+            np.add.at(cnt, dst[m], 1.0)
+    have = bad & (cnt > 0)
+    out[have] = acc[have] / cnt[have][:, None]
+    return out, int(bad.sum())
 
 
 def load_3do(data, state=None):
@@ -720,7 +842,10 @@ def load_3do(data, state=None):
     uvs (N,2) f32 or None, uv2 (lightmap UVs) or None, indices (M,3) u32, lod (index in the
     innermost LodSwitch, 0 = most detailed), lod_levels [(switch oid, child index, near distance)],
     states [(variable, child index, lo, hi)], default (True if visible with DEFAULT_STATE / `state`
-    and lod 0 everywhere), material (12 doubles)).
+    and lod 0 everywhere), material (12 doubles), self_lit (under a SelfLighting node: a video screen),
+    billboard (None, or dict(pivot, axis) in model space: NR2003 turns the piece about that axis through that point to
+    face the camera; here it stands as it is stored), repaired ({} or the counts of normals / uvs that were not numbers
+    in the file and were replaced, see _finite_normals / _finite_uvs)).
     Z up, metres.  A Shape reached twice under the same transform (e.g. one LodSwitch shared by
     two Weekend states) is emitted once; `states` is a visible path if any, other paths are in
     `alt_states`."""
@@ -730,9 +855,10 @@ def load_3do(data, state=None):
         st.update(state)
     meshes, emitted = [], {}
 
-    def visit(node, M, lods, states, visible):
+    def visit(node, M, lods, states, visible, tags=None):
         if node is None:
             return
+        tags = tags or {}
         c = node.cls
         if c == "StateSwitchDescriptor":
             var, thr = node.f["variable"], node.f["thresholds"]
@@ -741,22 +867,30 @@ def load_3do(data, state=None):
                 lo = float(thr[i]) if i < len(thr) else float("nan")
                 hi = float(thr[i + 1]) if i + 1 < len(thr) else float("inf")
                 show = (i == 0) if val is None else (lo <= val < hi)
-                visit(ch, M, lods, states + [(var, i, lo, hi)], visible and show)
+                visit(ch, M, lods, states + [(var, i, lo, hi)], visible and show, tags)
         elif c == "LodSwitchDescriptor":
             thr = node.f["thresholds"]
             for i, ch in enumerate(node.f["children"]):
                 near = float(thr[i]) if i < len(thr) else float("nan")
-                visit(ch, M, lods + [(node.oid, i, near)], states, visible and i == 0)
+                visit(ch, M, lods + [(node.oid, i, near)], states, visible and i == 0, tags)
         elif c == "GroupDescriptor":
             for ch in node.f["children"]:
-                visit(ch, M, lods, states, visible)
+                visit(ch, M, lods, states, visible, tags)
         elif c == "AppNodeDescriptor":
-            visit(node.f["child"], M, lods, states, visible)
+            visit(node.f["child"], M, lods, states, visible, tags)
+        elif c == "SelfLightingDescriptor":
+            visit(node.f["child"], M, lods, states, visible, dict(tags, self_lit=True))
+        elif c == "BillboardDescriptor":
+            T = np.eye(4)
+            T[:3, 3] = node.f["position"]              # the child is modelled round its own origin
+            M2 = M @ T
+            bb = dict(pivot=[float(x) for x in M2[:3, 3]], axis=[float(x) for x in M[:3, :3] @ np.asarray(node.f["axis"], float)])
+            visit(node.f["child"], M2, lods, states, visible, dict(tags, billboard=bb))
         elif c in ("TransformDescriptor", "AnimatedTransformDescriptor"):
             T = np.eye(4)
             T[:3, :3] = euler_matrix(*node.f["rotation"])
             T[:3, 3] = node.f["translation"]
-            visit(node.f["child"], M @ T, lods, states, visible)
+            visit(node.f["child"], M @ T, lods, states, visible, tags)
         elif c == "ShapeDescriptor":
             geom = node.f["geometry"]
             if geom is None:
@@ -772,7 +906,7 @@ def load_3do(data, state=None):
             g = _geometry_mesh(geom)
             if g is None:
                 return
-            pos, nrm, uv, uv2, ind = g
+            pos, nrm, uv, uv2, ind, fixed = g
             pos = pos @ M[:3, :3].T + M[:3, 3]
             if nrm is not None:
                 nrm = nrm @ M[:3, :3].T
@@ -794,6 +928,9 @@ def load_3do(data, state=None):
                 default=bool(visible),
                 material=app.f["material"] if app is not None else None,
                 app_flags=app.f.get("app_flags") if app is not None else None,
+                self_lit=bool(tags.get("self_lit")),
+                billboard=tags.get("billboard"),
+                repaired=fixed,
             )
             emitted[key] = m
             meshes.append(m)
@@ -1011,13 +1148,34 @@ def _tex_name(app):
     return app.f["texture"].f["file"]
 
 
-def _corner_uv(tc):
+def _corner_uv(tc, stats=None):
     if tc is None:
         return None
     ua = tc.f["uv_arrays"]
     if len(ua[0]) < 4 or len(ua[1]) < 4:
         return None
-    return np.stack([ua[0][:4], ua[1][:4]], 1)
+    return _finite_corners(np.stack([ua[0][:4], ua[1][:4]], 1), stats)
+
+
+def _finite_corners(q, stats=None):
+    """Corner texture coordinates with nothing that is not a number in them.  The track editor stores infinity / NaN for
+    an axis whose picture scale is 0 (its uv_scale record is (0, 0.0) every time): 79 of the 163,695 TextureCoords of 85
+    track files, always all four corners of the axis.  57 are the base picture's (the other 22 belong to the second
+    picture, which is not used): 21 racing surface strips of Bahrain in the plain sand colour bah_color_0.mip, one paint
+    and one pit asphalt strip, and 34 wall faces (fronts, backs and caps at Nashville, Pocono, Willow Point, Watkins
+    Glen, Kentucky, Myrtle Beach, Riverside).  Such a value becomes the mean of that axis' other corners, 0 when it has
+    none (one line of the picture drawn along the piece).  What NR2003 itself draws there is not known.
+    stats (a dict) counts the pieces under "uvs"."""
+    ok = np.isfinite(q)
+    if ok.all():
+        return q
+    q = np.array(q, np.float64)
+    for k in range(q.shape[1]):
+        good = ok[:, k]
+        q[~good, k] = q[good, k].mean() if good.any() else 0.0
+    if stats is not None:
+        stats["uvs"] = stats.get("uvs", 0) + 1
+    return q
 
 
 def _arc_steps(seg, max_len=4.0, max_angle=math.radians(3)):
@@ -1150,6 +1308,7 @@ def load_ptf(data):
     cl = Centerline(segs)
 
     surfaces, walls, details = [], [], []
+    repaired = {}                             # "uvs": pieces whose stored texture coordinates were not numbers
     for s in cl.segs:
         seg = s["node"]
         ts = _rows(cl, s["index"])
@@ -1159,7 +1318,7 @@ def load_ptf(data):
             app = f0.f["appearance"]
             if app is None:
                 continue
-            P, UV, I = _strip_mesh(cl, s["index"], ts, f0.f["dlat"], f1.f["dlat"], _corner_uv(f0.f.get("texcoords")))
+            P, UV, I = _strip_mesh(cl, s["index"], ts, f0.f["dlat"], f1.f["dlat"], _corner_uv(f0.f.get("texcoords"), repaired))
             if not len(I):
                 continue
             I = _fix_winding_up(P, I)
@@ -1172,11 +1331,11 @@ def load_ptf(data):
         for j, w in enumerate(seg.f["w_sections"]):
             if w is None:
                 continue
-            walls.extend(_wall_meshes(cl, s, ts, j, w))
+            walls.extend(_wall_meshes(cl, s, ts, j, w, repaired))
 
     dn = [d for d in root.f["details"] if d is not None]
     for k, (dnode, lv) in enumerate(zip(dn, _detail_levels(cl, dn))):
-        details.extend(_detail_mesh(cl, k, dnode, lv))
+        details.extend(_detail_mesh(cl, k, dnode, lv, repaired))
 
     tsos = []
     for ref in root.f["tsos"]:
@@ -1188,7 +1347,7 @@ def load_ptf(data):
                          static=bool(ref.f.get("static", 1)), path=_pth(ref)))
 
     return dict(centerline=cl, surfaces=surfaces, walls=walls, details=details, tsos=tsos,
-                track=root, objects=objs, environment=root.f["environment"])
+                track=root, objects=objs, environment=root.f["environment"], repaired=repaired)
 
 
 def _pth(ref):
@@ -1200,7 +1359,7 @@ def _pth(ref):
 _FACE_NAMES = ("front", "top", "back", "start", "end")
 
 
-def _wall_meshes(cl, s, ts, j, w):
+def _wall_meshes(cl, s, ts, j, w, stats=None):
     dl0, dl1 = w.f["dlat"]
     h0, h1 = w.f["dims"][0], w.f["dims"][1]
     th0, th1 = w.f["dims"][2], w.f["dims"][3]
@@ -1235,7 +1394,7 @@ def _wall_meshes(cl, s, ts, j, w):
         st = np.concatenate([[a], ts[(ts > a + 1e-6) & (ts < b - 1e-6)], [b]])
         tuv = (st - a) / (b - a)
         tag = "" if ns == 1 else str(li)
-        cuv = _corner_uv(tc)
+        cuv = _corner_uv(tc, stats)
         if name in ("front", "back"):
             outer = name == "back"
             P, UV, I, _ = _patch(cl, s, st, lambda t, sd, o=outer: lat(t, o),
@@ -1265,7 +1424,7 @@ def _wall_meshes(cl, s, ts, j, w):
     return out
 
 
-def _detail_mesh(cl, k, dnode, level=0):
+def _detail_mesh(cl, k, dnode, level=0, stats=None):
     """TrackDetail decal: a flat picture laid on the ground.  params = (dlong, dlat of its CENTRE, size along its own x axis,
     size along its own y axis, world heading of that x axis); corners (-x -y), (+x -y), (+x +y), (-x +y) with u 0 1 1 0, v 1 1 0 0.
     Checked on five tracks (2026-12-23): Detroit's angled start line stands 90.0 deg to the track, Pyongyang's flags follow the
@@ -1287,7 +1446,7 @@ def _detail_mesh(cl, k, dnode, level=0):
     u, v = dnode.f["u"], dnode.f["v"]
     UV = None
     if len(u) == 4 and len(v) == 4:
-        q = np.stack([u, v], 1)
+        q = _finite_corners(np.stack([u, v], 1), stats)
         w = np.stack([(1 - a) * (1 - b), a * (1 - b), a * b, (1 - a) * b], 1)
         UV = w @ q
     r_, c_ = np.meshgrid(np.arange(ny), np.arange(nx), indexing="ij")

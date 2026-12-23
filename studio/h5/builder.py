@@ -25,7 +25,7 @@ import numpy as np
 
 from ..core import fsutil
 from . import catalog as CAT
-from .common import Ground, dds_read, q2m, q4, qconj, qmul, qrot, qyaw, v3
+from .common import Ground, XF_TYPES, dds_read, q2m, q4, qconj, qmul, qrot, qyaw, v3
 
 
 class BuildError(RuntimeError):
@@ -33,6 +33,45 @@ class BuildError(RuntimeError):
 
 
 PREFIX = "TS_"
+
+
+def merge_cap(by_mat, room):
+    """Vertices per merged mesh with which the materials' meshes fit into `room` render objects.  Counted the way they are packed
+    (whole meshes in order): the plain sum / cap came out up to a few short and the build then stopped (Willow Springs, 207 for 204)."""
+    def packed(cap):
+        n = 0
+        for lst in by_mat.values():
+            held = 0
+            for x in lst:
+                k = len(x["pos"])
+                if held and held + k > cap:
+                    n, held = n + 1, 0
+                held += k
+            n += held > 0
+        return n
+    cap = 65000
+    while packed(cap) > room:
+        cap *= 2
+    return cap
+
+
+def root_inverse(d):
+    """Local (position, rotation, scale) that puts a child of the root transform tree d at identity in the world; None when no such
+    frame exists (a turned root with uneven scale). An identity root gives exactly (0, 0, 0), (0, 0, 0, 1), (1, 1, 1)."""
+    p, r, s = d["m_LocalPosition"], d["m_LocalRotation"], d["m_LocalScale"]
+    pos, rot, sc = np.array([p["x"], p["y"], p["z"]], np.float64), (r["x"], r["y"], r["z"], r["w"]), np.array([s["x"], s["y"], s["z"]], np.float64)
+    if not (np.isfinite(pos).all() and np.isfinite(sc).all() and np.isfinite(rot).all()) or np.abs(sc).min() < 1e-6:
+        return None
+    n = math.sqrt(sum(c * c for c in rot))
+    if n < 1e-6:
+        return None
+    rot = tuple(c / n for c in rot)
+    turned = abs(abs(rot[3]) - 1.0) > 1e-7
+    if turned and np.ptp(sc) > 1e-6 * np.abs(sc).max():
+        return None
+    ic = qconj(rot) if turned else (0.0, 0.0, 0.0, 1.0)
+    lp = (qrot(ic, -pos) if turned else -pos) / sc + 0.0          # + 0.0: no negative zeros in the file
+    return tuple(float(c) for c in lp), tuple(float(c) + 0.0 for c in ic), tuple(float(c) for c in 1.0 / sc)
 
 
 def build(pr, did, out_dir, bundle_name, log=print, multilevel=False):
@@ -76,7 +115,7 @@ def build(pr, did, out_dir, bundle_name, log=print, multilevel=False):
 
     # --- scene index
     go_obj = {o.path_id: o for o in SC("GameObject")}
-    xf_obj = {o.path_id: o for o in SC("Transform")}
+    xf_obj = {o.path_id: o for t in XF_TYPES for o in SC(t)}          # both classes: Watkins Glen's pit exit light is a RectTransform
     xf_tree = {pid: o.read_typetree() for pid, o in xf_obj.items()}
     go_xf = {d["m_GameObject"]["m_PathID"]: pid for pid, d in xf_tree.items()}
     go_tree = {pid: o.read_typetree() for pid, o in go_obj.items()}
@@ -129,11 +168,27 @@ def build(pr, did, out_dir, bundle_name, log=print, multilevel=False):
     our_ground = Ground([(col[k + "_v"], col[k + "_t"]) for k in ("road", "berm", "apron", "grass", "sand", "plane")])
     say(f"base {fx['display']} ({did}.sab): {len(go_tree)} objects, ground colliders read {len(_cg)}")
 
+    def xf_world(x):
+        """world (pos, rot, scale) of a transform from the bundle's own chain, composed the way catalog.extract does"""
+        chain = []
+        while x and x in xf_tree and len(chain) < 256:
+            chain.append(xf_tree[x])
+            x = xf_tree[x]["m_Father"]["m_PathID"]
+        wp, wr, ws = np.zeros(3), (0.0, 0.0, 0.0, 1.0), np.ones(3)
+        for d in reversed(chain):
+            p, r, sc_ = d["m_LocalPosition"], d["m_LocalRotation"], d["m_LocalScale"]
+            wp = wp + qrot(wr, ws * np.array([p["x"], p["y"], p["z"]]))
+            wr = qmul(wr, (r["x"], r["y"], r["z"], r["w"]))
+            ws = ws * np.array([sc_["x"], sc_["y"], sc_["z"]])
+        return wp, wr, ws
+
     def parent_world(gid):
         fa = xf_tree[go_xf[gid]]["m_Father"]["m_PathID"]
-        if not fa:
+        if not fa or fa not in xf_tree:
             return np.zeros(3), (0.0, 0.0, 0.0, 1.0), np.ones(3)
-        r = stock[xf_tree[fa]["m_GameObject"]["m_PathID"]]
+        r = stock.get(xf_tree[fa]["m_GameObject"]["m_PathID"])
+        if r is None:              # no row in the base's extract (a RectTransform object in an extract made before they were read)
+            return xf_world(fa)
         return np.array(r["pos"]), tuple(r["rot"]), np.array(r["scale"])
 
     def set_world(gid, pos, rot=(0.0, 0.0, 0.0, 1.0), scale=(1.0, 1.0, 1.0)):
@@ -322,19 +377,26 @@ def build(pr, did, out_dir, bundle_name, log=print, multilevel=False):
             lod_renderers.update(r["renderer"]["m_PathID"] for r in l["renderers"])
 
     def reusable(gid):
-        return (len(go_tree[gid]["m_Component"]) == 3 and comp["MeshFilter"][gid].read_typetree()["m_Mesh"]["m_FileID"] == 1
+        return (len(go_tree[gid]["m_Component"]) == 3 and xf_obj[go_xf[gid]].type.name == "Transform"
+                and comp["MeshFilter"][gid].read_typetree()["m_Mesh"]["m_FileID"] == 1
                 and comp["MeshRenderer"][gid].path_id not in lod_renderers and not xf_tree[go_xf[gid]]["m_Children"])
 
     roots = [pid for pid, d in xf_tree.items() if not d["m_Father"]["m_PathID"] and go_tree[d["m_GameObject"]["m_PathID"]]["m_Name"] == ROOT_NAME]
     if not roots:
         raise BuildError(f"root object {ROOT_NAME} not found in the base")
     root_xf = roots[0]
+    # an object moved under the root must end up at identity IN THE WORLD: its local frame is the inverse of the root's own (Auto
+    # Club's AutoClubMain sits at (-158, -44, -300): art put there at local zero stood 340 m from its collision, 2026-12-23)
+    root_local = root_inverse(xf_tree[root_xf])
+    if root_local is None:
+        raise BuildError(f"the base's root object {ROOT_NAME} is turned and unevenly scaled: nothing can be placed under it 1:1 "
+                         "(pick another base track, Build step > Build options)")
 
     def to_root(gid):
         x = go_xf[gid]
         d = xf_tree[x]
         fa = d["m_Father"]["m_PathID"]
-        if fa:
+        if fa and fa in xf_tree:
             fd = xf_tree[fa]
             fd["m_Children"] = [c for c in fd["m_Children"] if c["m_PathID"] != x]
             xf_obj[fa].save_typetree(fd)
@@ -342,7 +404,7 @@ def build(pr, did, out_dir, bundle_name, log=print, multilevel=False):
         rd["m_Children"].append(dict(m_FileID=0, m_PathID=x))
         xf_obj[root_xf].save_typetree(rd)
         d["m_Father"] = dict(m_FileID=0, m_PathID=root_xf)
-        d["m_LocalPosition"], d["m_LocalRotation"], d["m_LocalScale"] = v3((0, 0, 0)), q4((0, 0, 0, 1)), v3((1, 1, 1))
+        d["m_LocalPosition"], d["m_LocalRotation"], d["m_LocalScale"] = (v3(root_local[0]), q4(root_local[1]), v3(root_local[2]))
         xf_obj[x].save_typetree(d)
 
     reserved = set()
@@ -366,9 +428,22 @@ def build(pr, did, out_dir, bundle_name, log=print, multilevel=False):
         by_mat = {}
         for m in art:
             by_mat.setdefault(m["mat"], []).append(m)
-        cap = 65000
-        while sum(math.ceil(sum(len(x["pos"]) for x in lst) / cap) for lst in by_mat.values()) > len(free_gos) - (1 if multilevel else 0):
-            cap *= 2
+        room = len(free_gos) - (1 if multilevel else 0)
+        if room < len(by_mat) <= room * 1.1:
+            # a few materials too many: the ones that cover the least ground stay out (Willow Springs: 207 for 204), not the whole track
+            def area(ms):
+                return sum(float(np.linalg.norm(np.cross(c["pos"][c["tri"][:, 1]] - c["pos"][c["tri"][:, 0]],
+                                                         c["pos"][c["tri"][:, 2]] - c["pos"][c["tri"][:, 0]]), axis=1).sum()) / 2 for c in ms)
+            size = {k: area(ms) for k, ms in by_mat.items()}
+            gone = sorted(size, key=size.get)[:len(by_mat) - room]
+            for k in gone:
+                del by_mat[k]
+            say(f"  WARNING: {len(gone)} material(s) more than the base track can draw: the smallest left out ("
+                + ", ".join(f"{k} {size[k]:.1f} m2" for k in gone[:6]) + ")")
+        if len(by_mat) > room:                         # one mesh per material is the fewest there can be (the loop never ended here)
+            raise BuildError(f"this track draws with {len(by_mat)} materials and the base track has {room} free render objects: "
+                             "choose a bigger base track on the Build page, or hide objects")
+        cap = merge_cap(by_mat, room)
         art = []
         for mat, lst in by_mat.items():
             cur = []
@@ -504,7 +579,7 @@ def build(pr, did, out_dir, bundle_name, log=print, multilevel=False):
             x = xf_tree[x]["m_Father"]["m_PathID"]
         return True
 
-    used_coll = set()
+    used_coll, used_mesh = set(), set()
     for (name, v_, t, pmn, layer), gid in zip(jobs, coll_gids):
         r = coll_rows[gid]
         if not active_in_hierarchy(gid):
@@ -514,11 +589,14 @@ def build(pr, did, out_dir, bundle_name, log=print, multilevel=False):
                 say(f"collider {r['path']} moved to {ROOT_NAME} (inactive parent)")
         c = comp["MeshCollider"][gid]
         d = c.read_typetree()
-        if d["m_Mesh"]["m_FileID"] == 1 and d["m_Mesh"]["m_PathID"] in mesh_objs:
+        # base colliders can share one mesh (Gateway's water barrels): each piece needs its own, or the next one overwrites it
+        # (Nashville: half the road held the grass, 1.0.0 - 1.0.4)
+        if d["m_Mesh"]["m_FileID"] == 1 and d["m_Mesh"]["m_PathID"] in mesh_objs and d["m_Mesh"]["m_PathID"] not in used_mesh:
             mo, base = mesh_objs[d["m_Mesh"]["m_PathID"]], None
         else:
             mo, base = add_clone(pool_mesh[0]), mesh_base
             d["m_Mesh"] = dict(m_FileID=1, m_PathID=mo.path_id)
+        used_mesh.add(mo.path_id)
         write_mesh(mo, PREFIX + "coll_" + name, v_, flat_normals(v_, t), np.tile([1.0, 0, 0, 1.0], (len(v_), 1)),
                    np.zeros((len(v_), 2)), np.zeros((len(v_), 2)), t, usage=4, clone_tree=base)
         d["m_Material"] = dict(m_FileID=1, m_PathID=pm[pmn]) if pmn else dict(m_FileID=0, m_PathID=0)
@@ -531,19 +609,20 @@ def build(pr, did, out_dir, bundle_name, log=print, multilevel=False):
         say(f"collision {name}: {len(v_)} verts, {len(t)} tris, layer {layer}, {pmn or 'no physic material'}")
     if not all(active_in_hierarchy(g) for g in used_coll):
         raise BuildError("a used collider sits under an inactive parent")
-    for gid, r in stock.items():
-        if gid in used_coll:
-            continue
-        for t_ in ("MeshCollider", "SphereCollider", "CapsuleCollider"):
-            if gid in comp.get(t_, {}) and r["active"]:
-                set_go(gid, m_IsActive=False)
+    def was(gid, key, tree_key):
+        """a fact of the stock object: from the base's extract, or (no row there) from the bundle itself"""
+        return stock[gid][key] if gid in stock else go_tree[gid][tree_key]
+
+    for gid in sorted({g for t_ in ("MeshCollider", "SphereCollider", "CapsuleCollider") for g in comp.get(t_, {})} - used_coll):
+        if was(gid, "active", "m_IsActive"):
+            set_go(gid, m_IsActive=False)
     n_gpu = 0
     for o in mb_by_class.get("GPUAnimInstance", []):
         set_go(o.read_typetree()["m_GameObject"]["m_PathID"], m_IsActive=False)
         n_gpu += 1
     n_off = 0
     for gid in comp["BoxCollider"]:
-        if stock[gid]["name"] not in gp["trig"] and stock[gid]["active"]:
+        if was(gid, "name", "m_Name") not in gp["trig"] and was(gid, "active", "m_IsActive"):
             set_go(gid, m_IsActive=False)
             n_off += 1
     if ROOT_NAME + "/PhysDLLData/AIExceptions" in gid_by_path:
@@ -552,7 +631,9 @@ def build(pr, did, out_dir, bundle_name, log=print, multilevel=False):
 
     # --- gameplay
     def to_local(row, p):
-        return qrot(qconj(tuple(row["rot"])), np.asarray(p, np.float64) - np.array(row["pos"]))
+        # the scale counts: Charlotte's and its road course's racing lines sit in an object scaled 1.005, which moved the AI's line 5 m
+        # for every km from the origin on tracks built on them (1.0.0 - 1.0.4)
+        return qrot(qconj(tuple(row["rot"])), np.asarray(p, np.float64) - np.array(row["pos"])) / np.array(row["scale"], np.float64)
 
     def dir_local(row, vv):
         return qrot(qconj(tuple(row["rot"])), np.asarray(vv, np.float64))
@@ -569,7 +650,7 @@ def build(pr, did, out_dir, bundle_name, log=print, multilevel=False):
         d = o.read_typetree()
         row = stock[d["m_GameObject"]["m_PathID"]]
         g = gp["ghost"][{0: "Cup", 1: "Xfinity", 2: "Truck"}[d["m_league"]]]
-        d["m_p"] = [dict(p=v3(to_local(row, p)), v=v3(dir_local(row, vv))) for p, vv in zip(g["p"], g["v"])]
+        d["m_p"] = [dict(p=v3(to_local(row, p)), v=v3(dir_local(row, vv) / np.array(row["scale"], np.float64))) for p, vv in zip(g["p"], g["v"])]
         d["m_laptime"] = g["laptime"]
         o.save_typetree(d)
     o = mb_by_class["MGISFLine"][0]
@@ -663,9 +744,12 @@ def build(pr, did, out_dir, bundle_name, log=print, multilevel=False):
             hc = base_ground.height(pn[0], pn[2], pn[1]) if base_ground else None
             clr = max(2.0, pn[1] - hc) if hc is not None else max(2.0, pn[1] - cm[i][1])
             nx = q + qrot(qyaw(yaw), pn - p)
-            hl = our_ground.height(nx[0], nx[2], ch[j][1] + 3.0)
-            if hl is not None:
-                need = max(need, hl + clr - nx[1])
+            y = nx[1] + need
+            for hint in (ch[j][1] + 3.0, None, None, None):      # then from its own new height, the way verify.py looks: on a steep
+                hl = our_ground.height(nx[0], nx[2], y if hint is None else hint)    # bank the ground is over 6 m above the line
+                if hl is not None:
+                    y = max(y, hl + clr)
+            need = max(need, y - nx[1])
         q[1] += need
         lifts.append(round(float(need), 2))
         set_world(gid, q, qmul(qyaw(yaw), tuple(r["rot"])), r["scale"])

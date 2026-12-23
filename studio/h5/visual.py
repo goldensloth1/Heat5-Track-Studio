@@ -27,8 +27,10 @@ import numpy as np
 from PIL import Image
 
 from .. import paths
+from ..importers.nr2003.mip import GLOW_PEAK
 from .common import Ground, dir_to_h5, lin_to_srgb, pow2, srgb_to_lin, to_h5, write_dds, write_rgba
 from .. import aclayers as AL
+from ..core import teximg as TI
 
 MAX_V = 65000
 DOUBLE = 4.594794                   # Unity's MULX2 factor in a linear project
@@ -193,10 +195,21 @@ def build(pr, out_dir, log=print):
         return tex, mats.get(src["name"])
 
     def kimg(tex, name):
-        return np.asarray(Image.open(io.BytesIO(tex[name])).convert("RGBA"), np.float32) / 255
+        return np.asarray(TI.open_image(tex[name]).convert("RGBA"), np.float32) / 255
+
+    bad_tex = {}
 
     def ok(tex, name):
-        return bool(name) and name in tex and tex[name] and not name.upper().startswith("NULL")
+        """A texture the build can use. One Pillow cannot read (an odd DDS kind, a cut-off file) is left out with a note in the log:
+        until 1.0.4 it stopped the whole build (ascc_five_flags, 'Unimplemented DXGI format 78')."""
+        if not (bool(name) and name in tex and tex[name] and not name.upper().startswith("NULL")):
+            return False
+        k = (id(tex), name)
+        if k not in bad_tex:
+            bad_tex[k] = TI.unreadable(tex[name])
+            if bad_tex[k]:
+                log(f"  texture {name} can't be read ({bad_tex[k]}): left out")
+        return not bad_tex[k]
 
     materials = {}
     ml_zones = {}              # layered AC materials: key -> (layers, mask image, kn5 textures)
@@ -230,12 +243,14 @@ def build(pr, out_dir, log=print):
                         a[..., :3] = lin_to_srgb(ln * (tgt / max(mean, 1e-5)))
                 if kind == "opaque":
                     a[..., 3] = 1
-                if glow:                     # a faint see-through halo (NR2003 draws them as glows; solid they are blue cones)
-                    a[..., 3] = a[..., 3] * 0.35
+                if glow:                     # a faint see-through halo (NR2003 draws them as glows; solid they are blue cones):
+                    # its strongest texel at most 35% opaque.  A flat x 0.35 (until 1.0.4, tuned on mis-read alpha) took the real
+                    # cones, whose own alpha peaks at 23 of 255, down to 3% = nothing
+                    a[..., 3] = a[..., 3] * min(1.0, GLOW_PEAK / max(float(a[..., 3].max()), 1e-6))
                 return a
             k_ = "albedo_a" if kind in ("cutout", "blend") else "albedo"
             st = os.stat(pr.tex_path(rel))
-            o["main"] = tw.add(f"{rel}_{st.st_size}_{int(st.st_mtime)}{'_asph' if is_asph else ''}{'_glow' if glow else ''}_{kind}", k_, main_img, raw=is_asph,
+            o["main"] = tw.add(f"{rel}_{st.st_size}_{int(st.st_mtime)}{'_asph' if is_asph else ''}{'_glowp' if glow else ''}_{kind}", k_, main_img, raw=is_asph,
                                cap=CAP["road"] if is_asph else None, alpha_test=kind == "cutout",
                                foliage="tree" in (m.get("shader") or "").lower())
         tex, km = kn5mat(m)

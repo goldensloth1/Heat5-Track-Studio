@@ -90,6 +90,57 @@ def vec(d):
     return np.array([d["x"], d["y"], d["z"]], np.float64)
 
 
+# ------------------------------------------------------------------------------------------------ scene tree of a bundle
+# Every GameObject has exactly one transform component, and Unity has two classes of it: Transform and RectTransform (a Transform
+# turns into one as soon as a UI component sits on the object). Watkins Glen's Gen_Exit_Pit_Light carries a dead TextMeshPro, so
+# its transform is a RectTransform with two plain scenery children. A reader that lists only "Transform" loses that object and cuts
+# its children off the tree (KeyError in the bundle check of every Watkins Glen build, 2026-12-23). List both, always.
+XF_TYPES = ("Transform", "RectTransform")
+
+
+class SceneTree:
+    """The GameObject tree of one serialized scene, from typetree dicts: gos {GameObject path id: tree}, xfs {transform path id:
+    tree} (every class in XF_TYPES). Never raises on an object it does not know: an object without a transform in this file counts
+    as an active root named #<path id>, a father outside the file ends the walk (the checks go on and report what they find)."""
+
+    def __init__(self, gos, xfs):
+        self.gos, self.xfs = gos, xfs
+        self.go_xf = {d["m_GameObject"]["m_PathID"]: pid for pid, d in xfs.items()}
+
+    def chain(self, gid):
+        """transform trees from the object up to its root"""
+        out, seen, x = [], set(), self.go_xf.get(gid)
+        while x and x in self.xfs and x not in seen:
+            seen.add(x)
+            out.append(self.xfs[x])
+            x = self.xfs[x]["m_Father"]["m_PathID"]
+        return out
+
+    def _go(self, xf):
+        return self.gos.get(xf["m_GameObject"]["m_PathID"]) or {}
+
+    def active(self, gid):
+        """active in the hierarchy (the object and every parent)"""
+        if gid not in self.go_xf:
+            return bool((self.gos.get(gid) or {}).get("m_IsActive", True))
+        return all(self._go(d).get("m_IsActive", True) for d in self.chain(gid))
+
+    def path(self, gid):
+        if gid not in self.go_xf:
+            return (self.gos.get(gid) or {}).get("m_Name") or f"#{gid}"
+        return "/".join(self._go(d).get("m_Name", "?") for d in reversed(self.chain(gid)))
+
+    def world_m(self, gid):
+        M = np.eye(4)
+        for d in reversed(self.chain(gid)):
+            q, p, s = d["m_LocalRotation"], d["m_LocalPosition"], d["m_LocalScale"]
+            L = np.eye(4)
+            L[:3, :3] = q2m((q["x"], q["y"], q["z"], q["w"])) * np.array([s["x"], s["y"], s["z"]])
+            L[:3, 3] = [p["x"], p["y"], p["z"]]
+            M = M @ L
+        return M
+
+
 # ------------------------------------------------------------------------------------------------ height lookup
 class Ground:
     """Height lookup (Heat 5 frame) on triangle soups: highest surface at or below y_hint + 3 m (or the highest overall)."""
@@ -146,7 +197,13 @@ class Ground:
 # ------------------------------------------------------------------------------------------------ Heat 5's pit-lane check
 def lonidx(center, pit):
     """Each pit node's lonidx = (index of the 2D-nearest centre node over the WHOLE track) * 65535 + fraction (physimpl FUN_180015d60 /
-    FUN_180013b60). Nodes = zig-zag pair midpoints."""
+    FUN_180013b60). Nodes = zig-zag pair midpoints.
+
+    The game asks whether the pit node lies past its nearest centre node as seen from the centre node BEFORE that one, and then
+    counts from the nearest node along the segment after it (a fraction below 0 where the centre line bends away: just under the
+    node's own number, and under 0 at node 0); else from the node before. Until 2026-12-23 this asked against the segment AFTER the
+    nearest node, which differs only in that wedge at a bend, but at node 0 by a whole lap (Willow Springs, whose centre line
+    wiggles 12 deg at the S/F line: 6 m of pit lane counted as the end of the lap that the game counts as its start)."""
     C = np.asarray(center, np.float64)
     M = (C[0::2] + C[1::2]) / 2
     P = np.asarray(pit, np.float64)
@@ -158,7 +215,7 @@ def lonidx(center, pit):
         i = int(np.argmin(d))
         nx, pv = M[(i + 1) % n], M[i - 1]
         a = q[[0, 2]] - M[i][[0, 2]]
-        if np.dot(a, (nx - M[i])[[0, 2]]) > 0:
+        if np.dot(a, (pv - M[i])[[0, 2]]) <= 0:
             seg = (nx - M[i])[[0, 2]]
             f = np.dot(a, seg) / max(np.dot(seg, seg), 1e-9)
             out.append(int(f * 65535) + i * 65535)

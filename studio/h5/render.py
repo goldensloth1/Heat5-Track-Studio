@@ -56,7 +56,9 @@ def _candidates(gp):
     loading = [view(-k // 2 + dk, back, up, out, k, side) for side in (1.0, -1.0) for up in (16, 26) for back, out, dk in
                ((30, 6, 0), (10, 3, k // 2))]
     track = [view(int(n * f_), 0, up, 25, k, side) for f_ in (1 / 3, 0.5, 2 / 3, 0.2, 0.8) for side in (1.0, -1.0) for up in (22, 35)]
-    return loading, track
+    # over the track itself and low, for one with a roof over it
+    roofed = [view(int(n * f_), 0, up, -W, max(6, k // 3), side) for f_ in (0.0, 0.25, 0.5, 0.75) for side in (1.0,) for up in (5, 9)]
+    return loading, track, roofed
 
 
 def _score(stats):
@@ -64,7 +66,43 @@ def _score(stats):
     return stats["road"] - 2.5 * stats["near"]
 
 
-def pick_view(meshes, mats, vis, cands, W, H):
+def seen_share(meshes, mats, eye, points):
+    """Share of the points the eye sees past everything solid that is not road (the roof of an indoor arena hid all of Chili Bowl)."""
+    eye, D = np.asarray(eye, np.float64), np.asarray(points, np.float64) - eye
+    free = np.ones(len(D), bool)
+    for m in meshes:
+        mm = mats.get(m["mat"])
+        if not mm or mm.get("road") or mm.get("kind", "opaque") != "opaque" or not len(m["tri"]):
+            continue
+        P = m["pos"].astype(np.float64)
+        lo, hi = P.min(0), P.max(0)
+        if (np.maximum(eye, eye + D.max(0)) < lo).any() or (np.minimum(eye, eye + D.min(0)) > hi).any():
+            continue
+        a = P[m["tri"][:, 0]]
+        e1, e2 = P[m["tri"][:, 1]] - a, P[m["tri"][:, 2]] - a
+        s = eye - a
+        q = np.cross(s, e1)
+        for i in np.nonzero(free)[0]:
+            h = np.cross(D[i], e2)
+            det = (e1 * h).sum(1)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                u, v, t = (s * h).sum(1) / det, (q @ D[i]) / det, (e2 * q).sum(1) / det
+            free[i] = not ((np.abs(det) > 1e-9) & (u >= 0) & (v >= 0) & (u + v <= 1) & (t > 0.01) & (t < 0.97)).any()
+    return float(free.mean()) if len(free) else 1.0
+
+
+def pick_view(meshes, mats, vis, cands, W, H, route=None, under=()):
+    """route: points of the lap; the camera should see those round its target. under: candidates for a track with a roof over it,
+    tried when none of the others sees the track."""
+    if route is not None:
+        def seen(e, t):
+            i = int(np.argmin(np.linalg.norm(route - t, axis=1)))
+            return seen_share(meshes, mats, e, route[(i + np.arange(-20, 5, 4)) % len(route)] + [0, 0.5, 0])
+        shares = [seen(e, t) for e, t in cands]
+        if max(shares) < 0.5 and under:
+            cands = list(cands) + list(under)
+            shares += [seen(e, t) for e, t in under]
+        cands = [c for c, s_ in zip(cands, shares) if s_ >= max(shares) - 0.3]
     best, best_s = cands[0], -1e9
     for e, t in cands:
         _, st = render(meshes, mats, vis, e, t, W // 6, H // 6, ss=1, stats=True)
@@ -72,6 +110,53 @@ def pick_view(meshes, mats, vis, cands, W, H):
         if sc > best_s:
             best, best_s = (e, t), sc
     return best
+
+
+NEAR = 1.0             # nothing closer to the camera than this is drawn
+NEAR_CUT = 1.05        # where ground passing under the camera is cut off
+
+
+def _cut_near(C, UV, near=NEAR_CUT, up=None):
+    """Triangles in camera space (n, 3, 3) that cross the plane z = near -> the part of each in front of it, as 1 or 2 triangles
+    with the same winding (lighting uses the normal), and their UVs.
+    up (world up in camera space): a triangle that passes over the camera does not come back: its cut edge lies wholly higher
+    than the eye and the eye looks at its underside. That is a bridge deck, a roof or the floor of a grandstand's upper tier
+    (level too): it is left out as it always was, for cut its underside would lie across the top of the picture. The ground, a
+    banked track or seating deck that passes the camera lower on one side, and a hillside rising beside it are kept."""
+    inside = C[..., 2] > near
+    cnt = inside.sum(1)
+    outC, outU = [], []
+    for k in (1, 2):
+        sel = cnt == k
+        if not sel.any():
+            continue
+        Ck, Uk, ik = C[sel], UV[sel], inside[sel]
+        odd = np.argmax(ik if k == 1 else ~ik, axis=1)                    # the one corner in front (k = 1) / behind (k = 2)
+        order = (odd[:, None] + np.arange(3)[None, :]) % 3                # turned so that corner comes first: winding kept
+        rows = np.arange(len(Ck))[:, None]
+        Ck, Uk = Ck[rows, order], Uk[rows, order]
+        a, b, c = Ck[:, 0], Ck[:, 1], Ck[:, 2]
+        ua, ub, uc = Uk[:, 0], Uk[:, 1], Uk[:, 2]
+        tb = ((near - a[:, 2]) / (b[:, 2] - a[:, 2]))[:, None]
+        tc = ((near - a[:, 2]) / (c[:, 2] - a[:, 2]))[:, None]
+        ab, ac = a + (b - a) * tb, a + (c - a) * tc
+        ab[:, 2] = ac[:, 2] = near
+        uab, uac = ua + (ub - ua) * tb, ua + (uc - ua) * tc
+        if up is not None:
+            nrm = np.cross(b - a, c - a)
+            under = (nrm * a).sum(1) * np.sign(nrm @ up) > 0                     # the eye is on the lower side of its plane
+            low = ~((ab @ up > 0) & (ac @ up > 0) & under)
+            a, b, c, ab, ac = a[low], b[low], c[low], ab[low], ac[low]
+            ua, ub, uc, uab, uac = ua[low], ub[low], uc[low], uab[low], uac[low]
+        if k == 1:
+            outC.append(np.stack([a, ab, ac], 1))
+            outU.append(np.stack([ua, uab, uac], 1))
+        else:
+            outC += [np.stack([ab, b, c], 1), np.stack([ab, c, ac], 1)]
+            outU += [np.stack([uab, ub, uc], 1), np.stack([uab, uc, uac], 1)]
+    if not outC:
+        return C[:0], UV[:0]
+    return np.concatenate(outC), np.concatenate(outU)
 
 
 def render(meshes, mats, vis, eye, tgt, W, H, fov=50.0, ss=2, stats=False):
@@ -104,10 +189,27 @@ def render(meshes, mats, vis, eye, tgt, W, H, fov=50.0, ss=2, stats=False):
         q = P - eye
         C = np.stack([q @ r, q @ u, q @ f], -1)[T]          # (n, 3 corners, xyz) in camera space
         UV = m["uv"].astype(np.float64)[T]
-        keep = (C[..., 2].min(1) > 1.0) & (C[..., 2].max(1) < far)
-        if not keep.any():
-            continue
-        C, UV = C[keep], UV[keep]
+        zmin, zmax = C[..., 2].min(1), C[..., 2].max(1)
+        keep = (zmin > NEAR) & (zmax < far)
+        if stats:                                    # choosing the camera: counted as it always was
+            if not keep.any():
+                continue
+            C, UV = C[keep], UV[keep]
+        else:
+            # Ground that passes under or behind the camera, or reaches past `far`, used to be dropped whole: NR2003's ground
+            # triangles are up to 1.6 km2, so the picture showed pale sky where the infield should be (Teretonga, Kentucky,
+            # Pocono ... 2026-12-23). Level triangles are now cut at the near plane and kept; upright ones (a fence or wall right
+            # at the camera) and level ones passing over the camera (a bridge deck, a roof) are still left out, as before, so
+            # nothing new blocks the view.
+            up_c = np.array([r[1], u[1], f[1]])                                                     # world up, in camera space
+            n_ = np.cross(C[:, 1] - C[:, 0], C[:, 2] - C[:, 0])
+            level = np.abs(n_ @ up_c) > 0.7 * (np.linalg.norm(n_, axis=1) + 1e-12)
+            reach = level & (zmin > NEAR) & (zmin < far) & ~keep
+            cut = level & (zmin <= NEAR) & (zmax > NEAR_CUT) & (zmin < far)
+            C2, UV2 = _cut_near(C[cut], UV[cut], up=up_c) if cut.any() else (C[:0], UV[:0])
+            C, UV = np.concatenate([C[keep | reach], C2]), np.concatenate([UV[keep | reach], UV2])
+            if not len(C):
+                continue
         X, Y = project(C)
         keep = (X.max(1) > 0) & (X.min(1) < Wp) & (Y.max(1) > 0) & (Y.min(1) < Hp)
         C, UV = C[keep], UV[keep]
@@ -205,9 +307,10 @@ def build(out_dir, ui_dir, log=print):
     meshes = pickle.load(open(os.path.join(vis, "meshes.pkl"), "rb"))
     mats = json.load(open(os.path.join(vis, "materials.json")))["materials"]
     gp = json.load(open(os.path.join(out_dir, "gameplay.json")))
-    cl, ct = _candidates(gp)
-    e1, t1 = pick_view(meshes, mats, vis, cl, 1920, 934)
-    e2, t2 = pick_view(meshes, mats, vis, ct, 1600, 776)
+    cl, ct, cr = _candidates(gp)
+    route = np.asarray(gp["route"], np.float64)
+    e1, t1 = pick_view(meshes, mats, vis, cl, 1920, 934, route, cr)
+    e2, t2 = pick_view(meshes, mats, vis, ct, 1600, 776, route, cr)
     img, n = render(meshes, mats, vis, e1, t1, 1920, 934)
     fade_left(img).save(os.path.join(ui_dir, "loading.png"), optimize=True)
     img2, n2 = render(meshes, mats, vis, e2, t2, 1600, 776)

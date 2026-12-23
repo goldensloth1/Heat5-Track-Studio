@@ -165,9 +165,9 @@ def texture_preview(pr, ref, size, ch=None):
     if os.path.exists(out):
         return out
     from PIL import Image
+    from .core import teximg
     src = pr.store.path("tex", ref)
-    im = Image.open(src)
-    im.load()
+    im = teximg.open_file(src)
     if im.mode not in ("RGB", "RGBA"):
         im = im.convert("RGBA")
     if ch == "rgb":
@@ -537,7 +537,8 @@ def detect_source(path):
             name = os.path.basename(p)
             ini = next((n for n in names if n.lower() == "track.ini"), None)
             if ini:
-                m = re.search(r"^\s*track_name\s*=\s*(.+?)\s*(;.*)?$", open(os.path.join(p, ini), encoding="latin-1").read(), re.M | re.I)
+                from .importers.nr2003 import ini as NRINI
+                m = re.search(r"^\s*track_name\s*=\s*(.+?)\s*(;.*)?$", NRINI.read_text(os.path.join(p, ini)), re.M | re.I)
                 if m:
                     name = m.group(1).strip()
             return {"kind": "nr2003", "path": p, "label": "NASCAR Racing 2003 track", "name": name, "layouts": []}
@@ -684,8 +685,9 @@ def donor_fit(pid):
             pit = {"stalls": t.get("stalls"), "banner": t.get("banner"), "pace_stall": t.get("pace_stall"), "name": t.get("display")}
         except KeyError:
             pass
+    bad = DN.choice_problem(d)                 # a choice that can't be used: the page says so instead of "your choice"
     return {"best": fit["best"], "use": use, "ranked": fit["ranked"], "choice": choice, "pit": pit, "checking": checking,
-            "why": why}
+            "why": why, "choice_problem": bad["text"] if bad else None}
 
 
 def ai_info(pid):

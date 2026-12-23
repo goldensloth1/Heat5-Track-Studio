@@ -6,14 +6,16 @@
 - no active sphere / capsule collider or rigid body of the base; only WallEntry1 / WallExit1 among the trigger boxes;
 - scripted base objects never carry one of our materials (Heat 5's ErrorHandler quits on an error log);
 - gameplay objects present; AIExceptions renamed; the multi-level marker when asked for;
-- Heat 5's pit-lane lonidx check re-run on the bundle's own centre / pit lines;
+- Heat 5's pit-lane lonidx check re-run on the bundle's own centre / pit lines: over the whole lane when the S/F line does not cross
+  it (a pit lane inside one lap, see gamedata.py);
 - TV cameras >= 1.5 m above our ground.
 """
+import json
 import os
 
 import numpy as np
 
-from .common import Ground, lonidx_drops, q2m
+from .common import Ground, SceneTree, XF_TYPES, lonidx_drops, seg_cross
 
 
 def verify(path, col_npz, multilevel=False, log=print):
@@ -29,37 +31,9 @@ def verify(path, col_npz, multilevel=False, log=print):
         return [o for o in f.objects.values() if o.type.name == t]
 
     gos = {o.path_id: o.read_typetree() for o in T(sc, "GameObject")}
-    xfs = {o.path_id: o.read_typetree() for o in T(sc, "Transform")}
-    go_xf = {d["m_GameObject"]["m_PathID"]: pid for pid, d in xfs.items()}
-
-    def active(gid):
-        x = go_xf[gid]
-        while x:
-            if not gos[xfs[x]["m_GameObject"]["m_PathID"]]["m_IsActive"]:
-                return False
-            x = xfs[x]["m_Father"]["m_PathID"]
-        return True
-
-    def path(gid):
-        out, x = [], go_xf[gid]
-        while x:
-            out.append(gos[xfs[x]["m_GameObject"]["m_PathID"]]["m_Name"])
-            x = xfs[x]["m_Father"]["m_PathID"]
-        return "/".join(reversed(out))
-
-    def world_m(gid):
-        M, x = np.eye(4), go_xf[gid]
-        chain = []
-        while x:
-            chain.append(xfs[x])
-            x = xfs[x]["m_Father"]["m_PathID"]
-        for d in reversed(chain):
-            q, p, s = d["m_LocalRotation"], d["m_LocalPosition"], d["m_LocalScale"]
-            L = np.eye(4)
-            L[:3, :3] = q2m((q["x"], q["y"], q["z"], q["w"])) * np.array([s["x"], s["y"], s["z"]])
-            L[:3, 3] = [p["x"], p["y"], p["z"]]
-            M = M @ L
-        return M
+    # both transform classes (common.XF_TYPES: Watkins Glen's pit exit light has a RectTransform)
+    tree = SceneTree(gos, {o.path_id: o.read_typetree() for t in XF_TYPES for o in T(sc, t)})
+    active, path, world_m = tree.active, tree.path, tree.world_m
 
     meshes = {o.path_id: o for o in T(sh, "Mesh")}
     mats = {o.path_id: o.read_typetree() for o in T(sh, "Material")}
@@ -125,13 +99,21 @@ def verify(path, col_npz, multilevel=False, log=print):
     if bad_fmt:
         problems.append(f"{len(bad_fmt)} BGRA32 textures (Heat 5 draws them white): {bad_fmt[:4]}")
     pm = {o.path_id: o.read_typetree()["m_Name"] for o in T(sh, "PhysicMaterial")}
-    colliders = []
+    colliders, coll_mesh = [], {}
     for o in T(sc, "MeshCollider"):
         d = o.read_typetree()
         gid = d["m_GameObject"]["m_PathID"]
         if not d["m_Enabled"] or not active(gid):
             continue
-        md = meshes[d["m_Mesh"]["m_PathID"]].read_typetree()
+        if d["m_Mesh"]["m_FileID"] != 1 or d["m_Mesh"]["m_PathID"] not in meshes:
+            # a base collider left on with a built-in / missing mesh: not ours, and it would stand in the track
+            problems.append(f"collider {path(gid)} is active without a mesh of this bundle")
+            continue
+        mesh_of = d["m_Mesh"]["m_PathID"]
+        if mesh_of in coll_mesh:
+            problems.append(f"colliders {path(coll_mesh[mesh_of])} and {path(gid)} hold the same mesh: a piece of road or ground is missing")
+        coll_mesh[mesh_of] = gid
+        md = meshes[mesh_of].read_typetree()
         nv = md["m_VertexData"]["m_VertexCount"]
         lay = gos[gid]["m_Layer"]
         up = None
@@ -179,7 +161,9 @@ def verify(path, col_npz, multilevel=False, log=print):
     scripts = {o.path_id: o.read_typetree()["m_ClassName"] for o in T(sh, "MonoScript")}
     col = np.load(col_npz)
     g = Ground([(col[k + "_v"], col[k + "_t"]) for k in ("road", "berm", "apron", "grass", "sand", "plane")])
-    low, lines, n_ghost, n_stalls = [], {}, 0, 0
+    low, lines, n_ghost, n_stalls, sf_line, cup_line = [], {}, 0, 0, None, None
+    want = os.path.join(os.path.dirname(col_npz), "gameplay.json")
+    want = json.load(open(want)).get("ghost", {}).get("Cup", {}).get("p") if os.path.exists(want) else None
     for o in T(sc, "MonoBehaviour"):
         dd = o.read_typetree()
         cls = scripts.get(dd["m_Script"]["m_PathID"])
@@ -187,8 +171,16 @@ def verify(path, col_npz, multilevel=False, log=print):
         if cls == "MGICenterline" and gos[gid]["m_Name"] in ("Centerline", "PitLine1"):
             W = world_m(gid)
             lines[gos[gid]["m_Name"]] = [W[:3, :3] @ np.array([p["x"], p["y"], p["z"]]) + W[:3, 3] for p in dd["m_p"]]
+        elif cls == "MGISFLine":
+            W = world_m(gid)
+            sf_line = [W[:3, :3] @ np.array([dd[k]["x"], dd[k]["y"], dd[k]["z"]]) + W[:3, 3] for k in ("m_a", "m_b")]
         elif cls == "MGIGhostData":
             n_ghost += 1
+            if len(dd.get("m_p") or ()) > 1500:
+                problems.append(f"the AI line has {len(dd['m_p'])} points; Heat 5 has room for 1500 and crashes at race start with more")
+            if dd["m_league"] == 0 and dd.get("m_p"):
+                W = world_m(gid)
+                cup_line = np.array([W[:3, :3] @ np.array([s["p"]["x"], s["p"]["y"], s["p"]["z"]]) + W[:3, 3] for s in dd["m_p"]])
         elif cls == "MGIPitStalls":
             n_stalls = sum(1 for e in dd["m_l"] if e["preference_order"] != 1000000)
             if len({e["preference_order"] for e in dd["m_l"]}) != len(dd["m_l"]):
@@ -204,11 +196,24 @@ def verify(path, col_npz, multilevel=False, log=print):
         problems.append(f"{len(low)} TV cameras under 1.5 m above the ground")
     if n_stalls < 40:                                            # one per car (Cup: 40); the game stops loading for a car without one
         problems.append(f"{n_stalls} pit stalls, a full Cup field needs 40")
+    if cup_line is not None and want and len(want) == len(cup_line):
+        off = float(np.linalg.norm(cup_line - np.array(want), axis=1).max())
+        if off > 0.05:
+            problems.append(f"the AI's racing line in the bundle is {off:.1f} m away from the one worked out")
     if n_ghost != 3:
         problems.append(f"{n_ghost} ghosts (expected 3)")
     if "Centerline" in lines and "PitLine1" in lines:
-        if lonidx_drops(lines["Centerline"], lines["PitLine1"][:len(lines["PitLine1"]) // 2 * 2]):
-            # only the stretch up to the S/F crossing counts in game; gamedata.py checked that part exactly. Report as a note.
-            log("  note: lonidx drops after the S/F crossing (allowed)")
+        pz = np.array(lines["PitLine1"][:len(lines["PitLine1"]) // 2 * 2])
+        if sf_line is not None and seg_cross((pz[0::2] + pz[1::2]) / 2, *sf_line) is None:
+            # a pit lane inside one lap: the game checks the lonidx over the whole lane (physimpl FUN_180015d60)
+            if lonidx_drops(lines["Centerline"], pz):
+                problems.append("the pit lane is not crossed by the S/F line and does not stay inside one lap (Heat 5 would panic on "
+                                "load: 'pitlane lonidx seems to go in reverse')")
+            else:
+                log("  pit lane inside one lap (not crossed by the S/F line): lonidx check passed over the whole lane")
+        elif lonidx_drops(lines["Centerline"], pz):
+            # the count starts again where the pit lane passes the S/F line, which is the drop found here on every track; gamedata.py
+            # checked both sides of that place (lap_drops)
+            log("  note: the pit lane's lap count starts again at the S/F line (both sides checked in the gameplay step)")
     log(f"  verify: {n_r} renderers, {tot_v} verts, {tot_t} tris, {len(colliders)} colliders, problems: {problems or 'none'}")
     return dict(problems=problems, renderers=n_r, verts=tot_v, tris=tot_t, colliders=colliders)

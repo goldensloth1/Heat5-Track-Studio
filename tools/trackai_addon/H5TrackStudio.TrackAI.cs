@@ -10,6 +10,8 @@
 // 2.3.0 (2026-12-23): the player's setups are scaled in the garage's list after GarageSetupManager.load filled it. 2.2.0 patched
 // CarDataProvider.GetDefaultPlayerSetup and crashed every race load. NEVER patch a method that RETURNS a big struct (GarageSetup is
 // 196 bytes): on Heat 5's Mono, Harmony's patched copy mixes up the hidden return buffer and 'this'. void + out / ref is fine.
+// 2.4.0 (2026-12-23): "laps.scale" / "laptime.scale": the base track's per-lap numbers (laps on a tank and a set of tires, the
+// speed rating's lap times) for this track's lap: postfix on MGIProviderManager.add_track_info_objects, on this race's own copies.
 // Nothing here touches a Unity object at start (Heat 5 quits when a mod does that at Doorstop time).
 // (From the first studio's H5 Track AI add-on 1.0.0; the values set are absolute, so running both changes nothing twice.)
 using System;
@@ -23,8 +25,8 @@ using MGI;
 using NHostData;
 
 // H5 Core: when two mods bring different copies of a loader dll, the newest version wins (raise it with every change)
-[assembly: AssemblyVersion("2.3.0.0")]
-[assembly: AssemblyFileVersion("2.3.0.0")]
+[assembly: AssemblyVersion("2.4.0.0")]
+[assembly: AssemblyFileVersion("2.4.0.0")]
 
 namespace H5TrackStudio.TrackAI
 {
@@ -78,7 +80,7 @@ namespace H5TrackStudio.TrackAI
                 if (game == null)
                     game = Path.GetDirectoryName(Path.GetDirectoryName(dir));
                 s_tracks = Path.Combine(game, Path.Combine("NASCARHeat5_Data", Path.Combine("StreamingAssets", Path.Combine("PC", Path.Combine("AssetBundles", "Tracks")))));
-                Log("H5 Track Studio AI 2.3.0 starting, tracks folder " + s_tracks);
+                Log("H5 Track Studio AI 2.4.0 starting, tracks folder " + s_tracks);
                 Type pm = Type.GetType("MGIProviderManager, Assembly-CSharp");
                 MethodInfo m = pm != null ? pm.GetMethod("adjust_ai_settings", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public) : null;
                 if (m == null)
@@ -89,6 +91,14 @@ namespace H5TrackStudio.TrackAI
                 Harmony h = new Harmony("h5trackstudio.trackai");
                 h.Patch(m, null, new HarmonyMethod(typeof(Main).GetMethod("After", BindingFlags.Static | BindingFlags.NonPublic)));
                 Log("hooked MGIProviderManager.adjust_ai_settings");
+                MethodInfo ti = pm.GetMethod("add_track_info_objects", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+                if (ti != null && ti.ReturnType == typeof(void))
+                {
+                    h.Patch(ti, null, new HarmonyMethod(typeof(Main).GetMethod("AfterTrackInfo", BindingFlags.Static | BindingFlags.NonPublic)));
+                    Log("hooked MGIProviderManager.add_track_info_objects (per-lap numbers)");
+                }
+                else
+                    Log("add_track_info_objects not found - fuel, tire and rating numbers stay the base track's");
                 // field cap (slot.txt field_max = N, a pit lane with fewer stalls than a full field): every race's car list goes through
                 // CarList.SetParticipants (career, championship, quick race), right after the race's event is set
                 MethodInfo sp = typeof(CarList).GetMethod("SetParticipants", BindingFlags.Instance | BindingFlags.Public);
@@ -127,6 +137,63 @@ namespace H5TrackStudio.TrackAI
             MGIOptionsHub hub = MGIOptionsHub.GetGlobal();
             IEventInfo ev = hub != null ? hub.GetEventInfo() : null;
             return ev != null && ev.track != null ? ev.track.resourceId : null;
+        }
+
+        static float Scale(string id, string key)
+        {
+            float x;
+            string v = SlotValue(id, key);
+            return v != null && float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out x) && x > 0.05f && x < 20f ? x : 1f;
+        }
+
+        // The numbers of the base track that are counted per lap. physimpl uses the "desired" laps per tank / set of tires as they are
+        // for the AI's pit plan and the fuel estimate, and recorded / desired as a ratio for the player's burn and wear: both are
+        // scaled, so the ratio stays. The objects are made new for every race.
+        static void AfterTrackInfo(CValueFileObjectCollectionProvider dst)
+        {
+            try
+            {
+                string id = CurrentTrack();
+                if (id == null || dst == null)
+                    return;
+                float k = Scale(id, "laps.scale"), t = Scale(id, "laptime.scale");
+                if (k == 1f && t == 1f)
+                    return;
+                IValueFileObjectCollectionProvider src = dst;
+                Physics p = src.GetTrackInfoObject("Physics") as Physics;
+                AI ai = src.GetTrackInfoObject("AI") as AI;
+                if (p != null)
+                {
+                    float was = p.blackbox_desired_laps_per_fuel;
+                    Mul(ref p.blackbox_recorded_laps_per_fuel, k);
+                    Mul(ref p.blackbox_desired_laps_per_fuel, k);
+                    Mul(ref p.blackbox_recorded_laps_per_set_of_tires, k);
+                    Mul(ref p.blackbox_desired_laps_per_set_of_tires, k);
+                    Mul(ref p.spotter_time_to_beat, t);
+                    Log(id + ": laps per tank " + was.ToString("0.#", CultureInfo.InvariantCulture) + " -> "
+                        + p.blackbox_desired_laps_per_fuel.ToString("0.#", CultureInfo.InvariantCulture) + ", rating lap times x"
+                        + t.ToString("0.###", CultureInfo.InvariantCulture) + ", engine " + p.engine_name + ", body " + p.body_name);
+                }
+                if (ai != null)
+                {
+                    Mul(ref ai.tirewear_25_lap, k);
+                    Mul(ref ai.laps_per_tank, k);
+                    Mul(ref ai.fuel_per_lap, 1f / k);
+                }
+                foreach (string n in new string[] { "AIEasySimCup", "AIMediumSimCup", "AIHardSimCup" })
+                {
+                    SkillTable st = src.GetTrackInfoObject(n) as SkillTable;
+                    if (st != null)
+                        Mul(ref st.speedrating_laptime_override, t);
+                }
+            }
+            catch (Exception e) { Log("per-lap numbers error: " + e.Message); }
+        }
+
+        static void Mul(ref float v, float k)
+        {
+            if (v > 0f)                              // -1 = not set
+                v *= k;
         }
 
         static string s_gsId;

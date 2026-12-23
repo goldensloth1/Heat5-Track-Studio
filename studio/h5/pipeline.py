@@ -135,8 +135,30 @@ def choose_base(d, counts, log=print):
     col = {k + "_v": range(counts.get(k, 0)) for k in ("road", "berm", "apron", "grass", "sand", "wall")}
     need = colliders_needed(col)
     if st.get("h5_donor_choice"):
-        return DN.resolve(d), None, "your choice"
-    ranked = DN.pick(d)["ranked"]
+        bad = DN.choice_problem(d)
+        if bad and bad["stop"]:
+            raise DN.BaseChoiceError(bad["text"])
+        # a choice that is no base at all falls back to the best fit, as it always did; the reason is no longer "your choice"
+        did = DN.resolve(d)
+        if not bad and DN.project_facts(d)["kind"] == "superspeedway" and DN.get(did)["kind"] != "superspeedway":
+            log(f"  WARNING: this is a superspeedway, and {DN.get(did)['display']} (your choice) has no pack racing: the restrictor engine, "
+                "draft partners and superspeedway AI come only with Daytona or Talladega as the base track")
+        return did, None, f"best fit: {bad['text']}" if bad else "your choice"
+    picked = DN.pick(d)
+    ranked = picked["ranked"]
+    if (picked.get("facts") or {}).get("kind") == "superspeedway":
+        # pack racing (the restrictor engine and body, draft partners, the superspeedway AI and draft setting) comes with the base, and
+        # only Daytona and Talladega have it. They have 5 and 4 colliders, so a detailed track used to land on Pocono or Gateway and
+        # raced without it: here the grass is simplified as far as needed first.
+        pack = [r for r in ranked if r["kind"] == "superspeedway"]
+        for r in pack:
+            if DN.get(r["id"])["noncvx_colliders"] >= need:
+                return r["id"], None, ", ".join(r["why"]) or "closest fit"
+        room, r = max(((grass_room(col, DN.get(r["id"])["noncvx_colliders"]), r) for r in pack), key=lambda x: x[0], default=(0, None))
+        if room > 0:
+            return r["id"], room, ", ".join(r["why"]) + "; grass collision simplified to fit, so it keeps its pack racing"
+        log("  WARNING: this superspeedway's road and walls don't fit Heat 5's Daytona or Talladega, the only base tracks with pack "
+            "racing: it will race like a normal oval. Hide or simplify collision meshes (Surfaces step) to get the draft back")
     for r in ranked:
         f = DN.get(r["id"])
         if f["noncvx_colliders"] >= need:

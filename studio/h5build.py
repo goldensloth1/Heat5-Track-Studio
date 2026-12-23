@@ -99,7 +99,8 @@ def base_for_page(pr, d):
     except (OSError, ValueError):
         st = {}
     if (pr.settings or {}).get("h5_donor_choice"):
-        return DN.resolve(d), "your choice", True
+        bad = DN.choice_problem(d)               # same wording as pipeline.choose_base (a choice of the other kind: H-02 stops the build)
+        return DN.resolve(d), f"best fit: {bad['text']}" if bad else "your choice", True
     if st.get("col_counts") and st.get("col_key") == collision_key(pr):
         did, room, why = pipeline.choose_base(d, st["col_counts"], log=lambda *a: None)
         return did, why, True

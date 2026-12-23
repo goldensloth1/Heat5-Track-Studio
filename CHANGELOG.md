@@ -1,5 +1,68 @@
 # Changelog
 
+## 1.0.5
+
+Tested by running 41 NASCAR Racing 2003 tracks and more than 30 Assetto Corsa tracks through import, checks and build. For the import
+fixes, **import the track again**.
+
+Builds that stopped or could crash the game:
+
+- Fixed: "ground collider ... only 94% facing up". Thin kerb and edge triangles could end up upside down.
+- Pit roads **outside the track** or away from the start / finish line now build (Chili Bowl, Slinger, Wall Stadium). The build log
+  warns when the AI cars will not find such a pit road: they drive the race, but do not pit there. You can.
+- Fixed: many "lonidx goes in reverse" stops, and tracks where that problem was not seen before the game crashed on it.
+- Fixed: tracks with two pit roads (Bristol) and with a second row of pit stalls.
+- Fixed: hairpins and tight kinks were refused although the game can drive them.
+- Fixed: TV cameras inside steep banking, "not enough free render objects", and a build that never ended on a track with very many
+  materials.
+- A base track that doesn't suit the track (an oval base for a road course) is now reported with a fix, instead of a crash.
+
+- Fixed: detailed tracks built on Gateway, Texas, Auto Club or Canadian Tire could miss part of their road: cars fell to the ground
+  below it. **Build those tracks again.**
+- Fixed: tracks with a lap over 2:30 could crash when the race loads. **Build those tracks again.**
+- Fixed: a race on a track whose pit road starts just after the start / finish line could crash at the start.
+- Assetto Corsa pit roads: one that is only a copy of the racing line, or missing, is replaced where there is room ("Fix everything I
+  can"); one that is longer than a lap is cut; one squeezed against the pit buildings (many 1960s tracks) moves off them.
+- Small kinks in the racing line are smoothed instead of stopping the build.
+
+AI drivers, faster and cleaner on the first build (**build the track again**, no laps of your own needed):
+
+- Road courses: the AI brakes later and harder, the way it does on Heat 5's own road courses, and laps faster.
+- Fixed: cars stopped dead at kerbs, under wall tops and at tyre stacks or posts beside the racing line. On street circuits the whole
+  field could jam on lap 1.
+- Fixed: the AI's lanes could reach through a wall, and its line could run too close to one.
+- Fixed: on tracks built on Charlotte or the Charlotte Roval the AI drove up to 5 m beside its line.
+- Fixed: a pit road that starts far up the straight made cars that pit slow down on the track.
+- Road courses: the AI's line and lanes leave room for the way Heat 5's AI cuts slow corners, so turn 1 stacks up far less.
+- Tracks marked as ovals that turn both ways are taken as road courses.
+
+Superspeedways and race numbers (**build the track again** to get these):
+
+- A superspeedway always gets pack racing now: the restrictor engine and body, draft partners and superspeedway AI of Heat 5's own
+  Daytona or Talladega. Detailed ones could end up on another base track without it; if one really doesn't fit, the build says so.
+- Superspeedways that the source calls a plain oval are recognised, today's Atlanta included.
+- Laps on a tank and on a set of tires, and the lap time behind the speed rating (Auto difficulty), now fit the track's own length.
+  They were the base track's: on a 1.5-mile track built on Daytona the AI cars pitted far too early.
+
+NR2003 import:
+
+- Fixed: the far ground could hang over the track like a ceiling (Atlanta 2022).
+- Fixed: many textures had wrong colours, wrong transparency or were black. Projects imported before can read them again with
+  "Fix everything I can".
+- Fixed: models that were left out (video screens, lamps, models with padding), broken lighting on some models.
+- TV cameras: all of them are read now, from the right file.
+- The racing surface, grass and pit side are recognised better.
+
+Assetto Corsa import:
+
+- Ovals are recognised as ovals and get oval speeds and an oval base track.
+- When the track's AI line leaves the road and an older copy of it beside it does not (Monaco 2019), the older one is used.
+- Concrete racing surfaces (Nashville) are race track now, not run-off.
+- Models placed by the track's models.ini stand where they belong.
+- Drag strips and hill climbs say that Heat 5 needs a closed lap.
+
+Also: loading screen and menu pictures show the whole ground, and the checks run faster.
+
 ## 1.0.4
 
 NR2003 tracks (**import the track again** to get these; projects imported before keep the old walls and decals):

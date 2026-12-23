@@ -23,6 +23,7 @@ import time
 import numpy as np
 
 from .. import paths
+from .common import XF_TYPES
 
 # the 39 stock bundles (Heat 5 Steam build); anything else in Tracks/ is a port and never a donor
 STOCK = ["atlanta", "autoclub", "bristol", "bristol_dirt", "canadiantire", "charlotte", "charlotte_dirt", "charlotte_roval", "chicagoland",
@@ -116,7 +117,9 @@ def extract(bundle, log=print):
     objs = list(env.objects)
     scripts = {o.path_id: tt(o)["m_ClassName"] for o in objs if o.type.name == "MonoScript" and fkey(o) == "shared"}
     gos = {o.path_id: tt(o) for o in objs if o.type.name == "GameObject" and fkey(o) == "scene"}
-    xf = {o.path_id: tt(o) for o in objs if o.type.name == "Transform" and fkey(o) == "scene"}
+    # both transform classes (common.XF_TYPES): with plain Transforms only, Watkins Glen's Gen_Exit_Pit_Light (a RectTransform) had no
+    # row and its two children were listed as roots at their local positions
+    xf = {o.path_id: tt(o) for o in objs if o.type.name in XF_TYPES and fkey(o) == "scene"}
     world = {}
 
     def world_of(pid):

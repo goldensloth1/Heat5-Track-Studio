@@ -19,6 +19,8 @@ for r in RULES:
     if r["id"] == "D-14":
         r["severity"], r["blocks"] = "info", False
         r["title"] = "No races set yet"
+    if r["id"] == "T-11":             # Heat 5 takes pits away from the S/F line (H-04 says how they are built)
+        r["severity"] = "info"
 
 R = {}
 
@@ -65,10 +67,14 @@ def h02(c):
     from ..h5 import donors as DN
     if not DN.catalog():
         return [_f(R["H-02"], "the list of Heat 5 base tracks is missing (studio/data/h5_tracks.json)")]
+    bad = DN.choice_problem(project_dict(c))
+    if bad and bad["stop"]:
+        return [_f(R["H-02"], bad["text"], title="Base track of the wrong kind",
+                   fix={"kind": "auto", "op": "auto_base", "label": "let the studio pick the base track"})]
     fit, did = base_fit(c)
     if not did:
         return [_f(R["H-02"], "no Heat 5 track fits as a base: give the track a racing line first")]
-    chosen = (c.settings or {}).get("h5_donor_choice")
+    chosen = (c.settings or {}).get("h5_donor_choice") and not bad
     known, why = True, None
     try:
         from .. import h5build as B
@@ -116,8 +122,12 @@ def h04(c):
     if not sf.get("l") or len(lane) < 5:
         return
     if not any(_seg_cross(sf["l"], sf["r"], lane[i], lane[i + 1]) for i in range(len(lane) - 1)):
-        return [_f(R["H-04"], "Heat 5 times pit stops across the start/finish line: the build extends the line across the pit lane, "
-                              "so the pit lane has to pass it")]
+        # physimpl (FUN_180016b00 / FUN_180015d60): a pit lane the S/F line crosses restarts its lap position there; one it does not
+        # cross is checked as a whole, so it has to lie inside one lap (Heat 5's Bristol: its second pit road)
+        return [_f(R["H-04"], "the build runs the start/finish line on across the pit lane where pit road passes it. Pits outside the "
+                              "track or away from the line (pit road never passes the line) are built as a pit lane inside one lap: "
+                              "entry after the line, exit before it, the line left where it is. The build log says so, and warns when "
+                              "pit road is on the other side of the track than Heat 5's AI drivers expect")]
 
 
 @_reg("H-05", "Long lap", "info")

@@ -1,7 +1,12 @@
 """Content-addressed store: store/<kind>/<sha1>.<ext>. A file never changes once written (edits make new files), which is
 what makes the source layer, versions and undo cheap. Only clean_up() deletes, and only files nothing references."""
+import contextlib
 import hashlib
 import os
+import struct
+import threading
+
+import numpy as np
 
 from . import tsm
 from .fsutil import atomic_write
@@ -12,6 +17,8 @@ KINDS = {"mesh": "tsm", "tex": None, "blob": "bin"}
 class Store:
     def __init__(self, root):
         self.root = root
+        self._boxes = {}                  # mesh ref -> its box (aabb): a store file never changes, so read once
+        self._held = threading.local()    # .meshes = {ref: Mesh} while reading() is open in this thread
 
     def _dir(self, kind):
         if kind not in KINDS:
@@ -51,7 +58,41 @@ class Store:
         return self.put("mesh", tsm.to_bytes(mesh), "tsm")
 
     def mesh(self, ref) -> tsm.Mesh:
-        return tsm.from_bytes(self.get("mesh", ref))
+        held = getattr(self._held, "meshes", None)
+        if held is None:
+            return tsm.from_bytes(self.get("mesh", ref))
+        m = held.get(ref)
+        if m is None:
+            m = held[ref] = tsm.from_bytes(self.get("mesh", ref))
+        return m
+
+    @contextlib.contextmanager
+    def reading(self):
+        """While this is open, mesh() in this thread decodes a file once and hands the same Mesh out again. For code that only
+        reads (one run of the checks asked for every collision mesh four to six times: 16 of the 43 s Kentucky's checks took,
+        2026-12-23). A Mesh from the store is never changed in place: its arrays are views of the file's bytes."""
+        outer = getattr(self._held, "meshes", None)
+        self._held.meshes = {} if outer is None else outer
+        try:
+            yield self
+        finally:
+            self._held.meshes = outer
+
+    def aabb(self, ref):
+        """(min xyz, max xyz) of a mesh as a (2, 3) float64 table (read only), from the 48-byte header of its file. Kept once
+        read: every check opened each drawn object's file twice for it (18 of the 53 s Nashville's checks took)."""
+        bb = self._boxes.get(ref)
+        if bb is None:
+            with open(self.path("mesh", ref), "rb") as f:
+                hd = f.read(48)
+            if hd[:4] == b"TSM2":
+                bb = np.array(struct.unpack_from("<6f", hd, 20), np.float64).reshape(2, 3)
+            else:
+                m = self.mesh(ref)
+                bb = np.array([m.pos.min(0), m.pos.max(0)], np.float64)
+            bb.flags.writeable = False
+            self._boxes[ref] = bb
+        return bb
 
     def verify(self, kind, ref):
         h = hashlib.sha1(self.get(kind, ref)).hexdigest()

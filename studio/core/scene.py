@@ -3,8 +3,10 @@
 Nodes live in scene["nodes"] keyed by id; scene["roots"] and node["children"] give the order. Transforms are local TRS
 (t, r = quaternion xyzw, s); world = parent world x local. AC frame: metres, Y up.
 """
+import contextlib
 import hashlib
 import secrets
+import threading
 
 import numpy as np
 
@@ -119,8 +121,27 @@ def local_matrix(n):
     return trs_matrix(n["t"], n["r"], n["s"])
 
 
+_HELD = threading.local()                 # .worlds = {id(scene): (scene, its world matrices)} while reading() is open
+
+
+@contextlib.contextmanager
+def reading():
+    """While this is open, world_matrices() in this thread works a scene out once and hands the same (read-only) matrices out
+    again. For code that only reads the scene: one run of the checks asked eight times (0.4 s of each run on a 4,000-object
+    track, 2026-12-23)."""
+    outer = getattr(_HELD, "worlds", None)
+    _HELD.worlds = {} if outer is None else outer
+    try:
+        yield
+    finally:
+        _HELD.worlds = outer
+
+
 def world_matrices(scene):
     """-> {id: 4x4 world matrix} for every node."""
+    held = getattr(_HELD, "worlds", None)
+    if held is not None and id(scene) in held:
+        return held[id(scene)][1]
     nodes = scene["nodes"]
     out = {}
     stack = [(rid, np.eye(4)) for rid in scene["roots"]]
@@ -130,6 +151,10 @@ def world_matrices(scene):
         wm = pm @ local_matrix(n)
         out[nid] = wm
         stack.extend((c, wm) for c in n["children"])
+    if held is not None:
+        for wm in out.values():
+            wm.flags.writeable = False
+        held[id(scene)] = (scene, out)    # the scene is kept with them, so its id stays its own while this is open
     return out
 
 

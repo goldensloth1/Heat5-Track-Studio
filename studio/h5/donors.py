@@ -156,16 +156,47 @@ def pick(d):
     return {"best": ranked[0]["id"] if ranked else None, "ranked": ranked, "facts": f}
 
 
+class BaseChoiceError(RuntimeError):
+    """The user's own base choice can't host this track: the message is for the user, shown as it is."""
+
+
+def choice_problem(d):
+    """What is wrong with the user's own base choice (settings.h5_donor_choice): None (no choice, or a usable one), else
+    dict(name, text, stop).
+    stop False: the choice is no base at all (a dirt track, a track whose bundle lacks what the build needs, a name this catalog
+      doesn't know): the best fit is used, as it always was, and the build and the Build step now say so instead of "your choice".
+    stop True: an oval chosen as the base of a road course: the build stops with this text. The automatic pick never does that
+      (score), and the build can't make sense of it: lap, AI speeds and gearing are worked out from the base's own Cup lap, and an
+      oval's lap has no braking to learn from. Base matrix 2026-12-23, one 2.5 km road course on every base: Cup ghost lap 38 to
+      86 s on the 22 ovals (top speed up to 236 mph), 55 to 57 s on the 6 road courses.
+    The other way round (a road course as the base of an oval) stays the user's call: a short oval came out within 6 % of its lap
+    on Martinsville on all six road bases."""
+    did = str((d.get("settings") or {}).get("h5_donor_choice") or "").strip()
+    if not did:
+        return None
+    try:
+        t = entry(did)
+    except KeyError:
+        what = "a dirt track, and Heat 5's dirt tracks" if did.lower() in CAT.DIRT else "not a Heat 5 track that"
+        return dict(name=did, stop=False, text=f"your choice '{did}' is {what} can't be a base track")
+    if not t.get("buildable"):
+        why = "; ".join(t.get("problems") or []) or "its bundle lacks what the build needs"
+        return dict(name=t["display"], stop=False, text=f"your choice {t['display']} can't be a base track ({why})")
+    if project_facts(d)["kind"] == "road" and t["kind"] != "road":
+        return dict(name=t["display"], stop=True,
+                    text=f"the base track you chose, {t['display']}, is an oval and this track is a road course: lap times, AI speeds "
+                         "and gearing are worked out from the base's own lap, and an oval's lap has no braking to learn from (they "
+                         "come out far too fast or too slow). Pick a road course as the base track, or Automatic (Build step > "
+                         "Build options > Base track)")
+    return None
+
+
 def resolve(d):
-    """The base this project builds on: the user's choice (settings.h5_donor_choice), else the best fit."""
+    """The base this project builds on: the user's choice (settings.h5_donor_choice) when it can host the track (choice_problem),
+    else the best fit."""
     did = (d.get("settings") or {}).get("h5_donor_choice") or ""
-    if did:
-        try:
-            t = entry(did)
-            if t.get("buildable"):
-                return t["bundle"]
-        except KeyError:
-            pass
+    if did and not choice_problem(d):
+        return entry(did)["bundle"]
     best = pick(d)["best"]
     if not best:
         raise RuntimeError("no Heat 5 base track available: run the catalog (python -m studio.h5.catalog)")

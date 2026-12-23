@@ -8,7 +8,8 @@ What is kept that the v1 importer flattened (map 01 section 12.1):
 - skinned meshes (bind pose, tags.skinned: v1 dropped them);
 - every texture slot at the kn5's full size and format (dds / png bytes as embedded), every material property (+ the v2..v4
   vectors), the blend / alpha-test flags, depth mode;
-- tangents and the models.ini POSITION / ROTATION values (tags only: AC does not apply them, see the check in the code).
+- tangents; the models.ini POSITION / ROTATION of each listed model, applied to that file's group (placement(): AC does place
+  models this way; up to 1.0.4 they were tags only) and kept in its tags; a model listed several times is read once per place.
 Track data (stalls, grid, S/F, AI line, pit lane, TV cameras, kind / length / speeds) comes from the v1 code unchanged, so it
 matches the v1 import exactly.
 """
@@ -26,6 +27,7 @@ from .. import convert_v1
 from . import kn5 as KN5
 
 SLOT = {"txDiffuse": "diffuse", "txNormal": "normal", "txDetail": "detail", "txMask": "mask", "txMaps": "maps"}
+SURFACE_NAME = re.compile(r"^\d+([A-Za-z][A-Za-z_\-]*?)(?:[\d._]|$)")      # AC's physics mesh naming: 1ROAD_03, 12GRASS, 1WALL.001
 
 
 def read_models_ini(folder, layout):
@@ -54,6 +56,32 @@ def read_models_ini(folder, layout):
     return out
 
 
+def placement(mi):
+    """models.ini POSITION / ROTATION of one [MODEL_n] -> 4x4 in the kn5 convention (world = local @ M), None when it is zero.
+
+    AC does place models this way. Measured 2026-12-23 on Kunos's own start-light gantries (100.kn5: modelled at the origin, listed at
+    e.g. POSITION=270.3,-15.15,-45.8 ROTATION=213,0,0): on Barcelona, Highlands, Nordschleife, Nurburgring and Black Cat County the
+    position is 1 - 4 m from the racing line and 3.5 - 5.4 m above it, and the bar stands across the track (within 2 degrees) only
+    with heading turning x' = x cos h - z sin h, z' = x sin h + z cos h. Until 1.0.4 the studio left these values out (a wrong
+    conclusion from one mod's parked physics file), so placed models sat at the world origin. Pitch and roll (2nd, 3rd value; never
+    more than 0.2 degrees in the tracks at hand) are taken the DirectX way: roll about Z, then pitch about X, then heading about Y.
+    Roll is backed by one mod (vrc_mexico, 2026-12-23): it lists seven tyre walls here that it also ships baked into
+    vrc_mexico_nascar.kn5, and this function gives the baked matrices exactly (rolls 0.1 - 0.4 degrees; the other sign, axis or
+    order is off by 0.002 - 0.014). That is the mod author's own second copy, not AC itself; pitch is 0 everywhere: unproven."""
+    pos = list(mi.get("position") or []) + [0.0] * 3
+    rot = list(mi.get("rotation") or []) + [0.0] * 3
+    if not any(abs(x) > 1e-9 for x in pos[:3] + rot[:3]):
+        return None
+    h, p, r = np.radians(rot[:3])
+    ry = np.array([[np.cos(h), 0, -np.sin(h)], [0, 1, 0], [np.sin(h), 0, np.cos(h)]])
+    rx = np.array([[1, 0, 0], [0, np.cos(p), np.sin(p)], [0, -np.sin(p), np.cos(p)]])
+    rz = np.array([[np.cos(r), np.sin(r), 0], [-np.sin(r), np.cos(r), 0], [0, 0, 1]])
+    M = np.eye(4)
+    M[:3, :3] = ry @ rx @ rz              # column-vector form
+    M[:3, 3] = pos[:3]
+    return M.T
+
+
 def blend_of(mat):
     sh = mat["shader"]
     alpha = "blend" if mat.get("blend") else ("cutout" if mat.get("alphaTested") else "opaque")
@@ -76,6 +104,82 @@ class _Fake:
 
     def save(self):
         pass
+
+
+def line_is_on(scene, collision, line, skeys, log=print):
+    """Concrete / apron pieces of a source surface the racing line runs along become racing surface (V1.racing_keys)."""
+    nodes, tris, members = scene["nodes"], {}, {}
+    for nid, (p, idx) in collision.items():
+        n = nodes[nid]
+        if n["collision"] and n["collision"] != "WALL":
+            k = (str((n.get("tags") or {}).get("ac_key") or ""), n["collision"])
+            tris.setdefault(k, []).append(p[idx])
+            members.setdefault(k, []).append(nid)
+    if not any(s in ("CONCRETE", "APRON") for _, s in tris):
+        return
+    keys, on = V1.racing_keys(line, {k: np.concatenate(t) for k, t in tris.items()})
+    for k in sorted(keys):
+        name, surf = k
+        if surf not in ("CONCRETE", "APRON") or (skeys.get(name) or {}).get("valid") is False:      # AC itself: not valid track
+            continue
+        for nid in members[k]:
+            nodes[nid]["collision"] = "ROAD"
+        log(f"surface {name}: the racing line runs on it for {on[k] * 100 // max(len(line), 1)}% of the lap, so it is racing surface "
+            f"({len(members[k])} pieces; it would have been {'concrete run-off' if surf == 'CONCRETE' else 'apron'})")
+
+
+def off_road_m(points, tris):
+    """(longest stretch, all) in m of a closed 3 m line with no drivable surface within 1.5 m of its height. tris: (n, 3, 3)"""
+    from ... import geometry as G
+    P = np.asarray(points, np.float64)
+    if len(P) < 3 or not len(tris):
+        return 0.0, 0.0
+    h = np.abs(G.SurfaceGrid(tris).heights(P) - P[:, 1])
+    off = ~(h < 1.5)                                        # nan = nothing there
+    if off.all():
+        return 3.0 * len(P), 3.0 * len(P)
+    o = np.roll(off, -int(np.argmin(off)))                  # start on the road
+    run = best = 0
+    for x in o:
+        run = run + 1 if x else 0
+        best = max(best, run)
+    return 3.0 * best, 3.0 * float(off.sum())
+
+
+def sound_line(ai_dir, tris, log=print):
+    """The AI line file to take: fast_lane.ai, unless it leaves the road for 30 m or more and another line in the same folder (an older
+    copy beside it) stays on it. monaco_2019_CHQ's edited line crossed a grandstand for 170 m; every AI car left the track there."""
+    from ... import geometry as G
+    first = os.path.join(ai_dir, "fast_lane.ai")
+    p, _ = V1.read_ai(first)
+    if len(p) < 3 or not np.isfinite(p).all():
+        return first
+    P0, _, len0 = G.resample(p, 3.0, True)
+    bad = off_road_m(P0, tris)[0]
+    if bad < 30.0:
+        return first
+    best = None
+    for f in sorted(os.listdir(ai_dir)):
+        if f.lower() == "fast_lane.ai" or not re.match(r"fast_lane.*\.(ai|bak|old|ai_.*)$", f, re.I):
+            continue
+        q, _ = V1.read_ai(os.path.join(ai_dir, f))
+        if len(q) < 100 or not np.isfinite(q).all() or np.linalg.norm(q[-1] - q[0]) > 50.0:
+            continue
+        Q, _, ln = G.resample(q, 3.0, True)
+        if not 0.8 < ln / len0 < 1.25:
+            continue
+        # the same way round
+        j = np.linalg.norm(P0[:, None, [0, 2]] - Q[None, ::20, [0, 2]], axis=2).argmin(0)
+        way = ((np.roll(P0, -1, 0) - P0)[j] * (np.roll(Q, -1, 0) - Q)[::20]).sum(1)
+        far = off_road_m(Q, tris)[0]
+        if np.median(way) > 0 and far < 10.0 and (best is None or far < best[0]):
+            best = (far, f)
+    if best:
+        log(f"  the track's fast_lane.ai leaves the road for {bad:.0f} m in one place: {best[1]}, from the same folder, is taken instead")
+        return os.path.join(ai_dir, best[1])
+    log(f"  WARNING: the track's AI line leaves the road for {bad:.0f} m in one place, and no other line comes with the track: move it onto "
+        "the road (Racing line step), or the AI drives off there")
+    return first
 
 
 def import_ac(store, folder, layout=None, log=print):
@@ -123,7 +227,7 @@ def import_ac(store, folder, layout=None, log=print):
     group_of = {}
 
     def physics_of(nm, file, renderable):   # the v1 rule, verbatim
-        m = re.match(r"^\d+([A-Za-z][A-Za-z_\-]*?)(?:[\d._]|$)", nm)
+        m = SURFACE_NAME.match(nm)
         if not m:
             return None, None
         b = m.group(1).upper()
@@ -137,11 +241,15 @@ def import_ac(store, folder, layout=None, log=print):
     B = S.Builder()
     refs = {}
     rep = {"files": 0, "meshes": 0, "skinned": 0, "groups": 0, "unique_meshes": 0, "materials": 0, "textures": 0,
-           "physics_only": 0, "lod_far": 0, "missing_files": [], "positioned_files": []}
+           "physics_only": 0, "lod_far": 0, "missing_files": [], "positioned_files": [], "repeated_files": [], "named_ground": 0}
     tex_seen = {}
     collision = {}           # node id -> (world pos, idx) for finish_common
     used_ids = set()
     mesh_refs = set()
+    times = {}               # file -> how often models.ini has listed it so far (a tyre wall placed ten times: vrc_mexico)
+    many = {f.lower() for f, _ in files if sum(1 for g, _ in files if g.lower() == f.lower()) > 1}
+    read_again = {}
+    placed_at = set()        # (file, position, rotation) read so far
 
     for f, mi in files:
         path = os.path.join(folder, f)
@@ -152,9 +260,21 @@ def import_ac(store, folder, layout=None, log=print):
         if not os.path.isfile(path):
             log(f"{f} is a folder, not a model file (an unpacked copy?): skipped")
             continue
-        log(f"reading {f} ...")
+        spot = (f.lower(),) + tuple(round(float(x), 4) for kk in ("position", "rotation") for x in (list(mi.get(kk) or []) + [0.0] * 3)[:3])
+        if spot in placed_at:
+            # the same model at the same place once more (ks_highlands layout_drift lists its positions file 9.kn5 twice): a
+            # second copy would only double every mesh and collision triangle on top of the first
+            log(f"{f} is listed again at the same place: read once")
+            rep["repeated_files"].append(f)
+            continue
+        placed_at.add(spot)
+        inst = times.get(f.lower(), 0)
+        times[f.lower()] = inst + 1
+        log(f"reading {f} ..." if not inst else f"{f} again (copy {inst + 1})")
         try:
-            k = KN5.read(path, with_texture_data=True)
+            k = read_again.get(f.lower()) or KN5.read(path, with_texture_data=True)
+            if f.lower() in many:
+                read_again[f.lower()] = k
         except PermissionError:
             raise RuntimeError(f"Windows won't let the studio read {f}. If the studio folder is inside OneDrive, move it somewhere "
                                "outside OneDrive (for example C:\\Heat 5 Track Studio) or make the files available offline, and close "
@@ -189,17 +309,17 @@ def import_ac(store, folder, layout=None, log=print):
         rep["materials"] += len(mat_ids)
         stem = os.path.splitext(os.path.basename(f))[0]
         root = k["root"]
-        fid = S.stable_id("kn5", f)
-        group_of[f] = fid
-        pos_off = mi.get("position") or [0.0, 0.0, 0.0]
-        rot = mi.get("rotation") or [0.0, 0.0, 0.0]
-        if any(abs(x) > 1e-9 for x in pos_off) or any(abs(x) > 1e-9 for x in rot):
-            rep["positioned_files"].append({"file": f, "position": pos_off, "rotation": rot})
-            # NOT applied, on purpose: checked 2026-12-04 on Long Beach, physics_road_surface.kn5 (POSITION=295,20,325) lines up
-            # with the road in x/z only WITHOUT the offset (median 0.0 m vs 197 m with it), so AC does not use these values
-            log(f"  models.ini lists {f} at {pos_off} rotation {rot}: kept in tags, not applied (AC ignores it, like v1)")
-        rt, rr, rs = S.decompose(root["matrix"].astype(np.float64).T) if root["type"] == 1 else ([0, 0, 0], [0, 0, 0, 1], [1, 1, 1])
-        B.add(S.node(fid, stem, kind="group", category=convert_v1.categorize(stem), t=rt, r=rr, s=rs,
+        fid = S.stable_id("kn5", f) if not inst else S.stable_id("kn5", f, "copy", inst)
+        group_of.setdefault(f, fid)
+        place = placement(mi)
+        if place is not None:
+            rep["positioned_files"].append({"file": f, "position": mi.get("position"), "rotation": mi.get("rotation")})
+            log(f"  models.ini places {f} at {mi.get('position')} rotation {mi.get('rotation')}")
+        w0 = root["matrix"].astype(np.float64) if root["type"] == 1 else np.eye(4)
+        if place is not None:
+            w0 = w0 @ place
+        rt, rr, rs = S.decompose(w0.T)
+        B.add(S.node(fid, stem if not inst else f"{stem} ({inst + 1})", kind="group", category=convert_v1.categorize(stem), t=rt, r=rr, s=rs,
                      src={"kind": "kn5", "ref": f}, tags={"models_ini": mi} if mi else {}))
         rep["groups"] += 1
         occ = {}
@@ -208,7 +328,7 @@ def import_ac(store, folder, layout=None, log=print):
             key = "/".join(path_names)
             n = occ.get(key, 0)
             occ[key] = n + 1
-            i = S.stable_id("kn5node", f, key, n)
+            i = S.stable_id("kn5node", f, key, n) if not inst else S.stable_id("kn5node", f, key, n, "copy", inst)
             while i in used_ids:            # practically never; keeps ids unique even on a hash clash
                 i = S.stable_id("kn5node", f, key, n, len(used_ids))
             used_ids.add(i)
@@ -244,6 +364,9 @@ def import_ac(store, folder, layout=None, log=print):
             mesh_refs.add(ref)
             renderable = bool(n.get("renderable", 1)) and bool(n.get("visible", 1))
             phys, akey = physics_of(nm, f, renderable)
+            sm = SURFACE_NAME.match(nm)
+            if (phys and phys != "WALL") or (not phys and sm and V1.map_surface(sm.group(1), {}) != "WALL"):
+                rep["named_ground"] += 1        # ground by AC's naming, also where its surface key could not be read
             in_game = renderable and n.get("active", 1) == 1
             lod = [float(n.get("lodIn", 0.0)), float(n.get("lodOut", 0.0))]
             tags = {}
@@ -271,13 +394,24 @@ def import_ac(store, folder, layout=None, log=print):
                 p = np.c_[v["pos"].astype(np.float64), np.ones(len(v))] @ world_rm
                 collision[mid_] = (p[:, :3], n["idx"].reshape(-1, 3).astype(np.int64))
 
-        w0 = root["matrix"].astype(np.float64) if root["type"] == 1 else np.eye(4)
         if root["type"] == 1:
             for c in root["children"]:
                 walk(c, fid, w0, [root["name"]])
         else:
-            walk(root, fid, np.eye(4), [])
+            walk(root, fid, w0, [])
 
+    if rep["missing_files"]:
+        # a folder that is only part of a track (vrc_mexico here: 13 of its 14 listed model files gone) must say so, not
+        # import a handful of tyre walls and fail later with a riddle. Only when nothing left is even named as ground: a track
+        # with an optional file missing whose surface keys could not be read (no collision on its 1TARMAC meshes) is a whole
+        # track with a surfaces problem, and "install the whole track" would send its user the wrong way
+        drivable = any(n.get("collision") and n["collision"] != "WALL" for n in B.scene["nodes"].values())
+        if not drivable and not rep["named_ground"]:
+            miss = rep["missing_files"]
+            raise RuntimeError(f"this track folder is not complete: {len(miss)} of the {len(files)} model files its "
+                               f"{'models_' + layout + '.ini' if layout else 'models.ini'} lists are missing "
+                               f"({', '.join(miss[:4])}{', ...' if len(miss) > 4 else ''}) and nothing drivable is left. "
+                               "Install the whole track in Assetto Corsa, then import it again.")
     rep["csp"] = CSP.apply(B.scene, store, folder, layout, ac_dir, tex_by_name, log=log)
     CSP.place_inserted(B.scene, csp_models, group_of, log=log)
     rep["unique_meshes"] = len(mesh_refs)
@@ -306,9 +440,27 @@ def import_ac(store, folder, layout=None, log=print):
     for sub in ("ai", "offline_ai"):
         fa = os.path.join(lbase, sub, "fast_lane.ai")
         if os.path.exists(fa):
-            p, ex = V1.read_ai(fa)
+            tri = [q[i] for nid, (q, i) in collision.items() if B.scene["nodes"][nid]["collision"] not in (None, "", "WALL")]
+            src = sound_line(os.path.dirname(fa), np.concatenate(tri) if tri else np.zeros((0, 3, 3)), log)
+            p, ex = V1.read_ai(src)
+            if len(p) < 3:
+                log(f"{sub}/fast_lane.ai holds no line ({len(p)} points): the track has no AI line to take")
+                continue
             pts, extra, total = G.resample(p, 3.0, True, {"speed": ex[:, 0], "left": ex[:, 5], "right": ex[:, 6]} if ex is not None else None)
             d["line"]["points"] = np.round(pts, 3).tolist()
+            gap = float(np.linalg.norm(p[-1] - p[0]))
+            if gap > max(50.0, 20.0 * float(np.median(np.linalg.norm(np.diff(p, axis=0), axis=1)))):
+                turn = G.closing_turn(p)
+                if turn > 45.0:
+                    # a drag strip, hill climb or rally stage: the line was closed with a straight chord that doubles back to
+                    # its start (rule X-09)
+                    d["line"]["open_gap"] = round(gap, 1)
+                    log(f"the AI line does not close: its ends are {gap:.0f} m apart (a point-to-point track)")
+                else:
+                    # a lap recorded with a hole: the straight piece that closes it carries on the way the line runs (as 1.0.4
+                    # took it), so it stays a circuit; the checks say where the line is off the road
+                    log(f"the AI line has a {gap:.0f} m hole between its end and its start: closed with a straight piece "
+                        f"(the line turns {turn:.0f} deg there)")
             if ex is not None:
                 for kk in ("speed", "left", "right"):
                     d["line"][kk] = np.round(extra[kk], 3).tolist()
@@ -316,9 +468,12 @@ def import_ac(store, folder, layout=None, log=print):
             pa = os.path.join(lbase, sub, "pit_lane.ai")
             if os.path.exists(pa):
                 q, _ = V1.read_ai(pa)
-                qq, _, tl = G.resample(q, 3.0, False)
-                d["pit"]["lane"] = np.round(qq, 3).tolist()
-                log(f"pit lane: {len(qq)} points, {tl:.0f} m")
+                if len(q) >= 2:
+                    qq, _, tl = G.resample(q, 3.0, False)
+                    d["pit"]["lane"] = np.round(qq, 3).tolist()
+                    log(f"pit lane: {len(qq)} points, {tl:.0f} m")
+                else:
+                    log(f"{sub}/pit_lane.ai holds no line")
             break
     ddir = os.path.join(lbase, "data")
     for cf in sorted(os.listdir(ddir)) if os.path.isdir(ddir) else []:
@@ -341,6 +496,7 @@ def import_ac(store, folder, layout=None, log=print):
                                      "fov": float(c.get("MAX_FOV", "30").split(";")[0] or 30),
                                      "in": float(c.get("IN_POINT", "0").split(";")[0] or 0),
                                      "out": float(c.get("OUT_POINT", "0").split(";")[0] or 0)})
+    line_is_on(B.scene, collision, d["line"].get("points") or [], skeys, log)
     # finish_common needs the drivable collision triangles (banking) in world space: same rule as v1 (render-independent)
     d["objects"] = [{"physics": B.scene["nodes"][nid]["collision"], "mesh": nid} for nid in collision]
     V1.finish_common(_Fake(d, collision), log=log)

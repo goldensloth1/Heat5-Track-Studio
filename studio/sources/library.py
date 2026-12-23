@@ -201,7 +201,8 @@ def scan_nr_track(folder):
         if not dats:
             return None
         dat = dats[0]
-    t = ini_parse(open(ini, encoding="latin-1").read()).get("track", {})
+    from ..importers.nr2003 import ini as NRINI
+    t = ini_parse(NRINI.read_text(ini)).get("track", {})          # Windows ANSI text, as the importer reads it
     num = lambda k: (re.findall(r"[\d.]+", t.get(k, "")) or [None])[0]
     lm = length_m((num("track_length") or "") + " mi") if num("track_length") else None
     lid = None

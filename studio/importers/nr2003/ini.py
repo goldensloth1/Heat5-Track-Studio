@@ -1,5 +1,23 @@
-"""Papyrus track.ini: `[ section ]` headers (spaces inside the brackets), `key = value ; comment`."""
+"""Papyrus track.ini: `[ section ]` headers (spaces inside the brackets), `key = value ; comment`.
+
+The text is Windows ANSI (code page 1252), not Latin-1: Nazareth's `track_name = Nazareth Speedway\x99 WKC` is a trade mark
+sign. The two differ only in the bytes 0x80 - 0x9F; read as Latin-1 that byte became the control character U+0099, which
+went into the project's name and from there into the built track's own files (none of the 54 track.ini files looked at is
+UTF-8; 35 hold bytes above 0x7F)."""
 import re
+
+# bytes 0x80 - 0x9F as code page 1252 has them; the five it leaves undefined stay what Latin-1 makes of them
+_CP1252 = {b: bytes([b]).decode("cp1252") for b in range(0x80, 0xA0) if b not in (0x81, 0x8D, 0x8F, 0x90, 0x9D)}
+
+
+def decode(raw):
+    """track.ini bytes -> text (never fails)."""
+    return bytes(raw).decode("latin-1").translate(_CP1252)
+
+
+def read_text(path):
+    with open(path, "rb") as f:
+        return decode(f.read())
 
 
 def parse(text):

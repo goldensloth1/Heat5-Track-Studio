@@ -53,7 +53,7 @@ def base_values(did):
 
 
 def slot_lines(d, did):
-    """-> [(field, value)] for slot.txt; empty when aggression and grip are left alone."""
+    """-> [(field, value)] for slot.txt: aggression / grip where they were changed."""
     a = settings(d)
     b = base_values(did)
     out = []

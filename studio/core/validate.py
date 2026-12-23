@@ -10,6 +10,8 @@ import os
 
 import numpy as np
 
+from . import scene as SC
+
 RULES = []
 SERIES_LAP_CAP = {"Cup": 500}
 
@@ -50,16 +52,18 @@ def _f(r, text, target=None, where=None, fix=None, severity=None, title=None):
 def run(pr, stage=None, app_settings=None):
     ctx = Ctx(pr, app_settings)
     out = []
-    for r in RULES:
-        if stage and r["stage"] != stage:
-            continue
-        try:
-            for f in r["check"](ctx) or []:
-                f.setdefault("rule", r["id"])
-                out.append(f)
-        except Exception as e:  # a broken rule is reported, never hides the others
-            out.append({"rule": r["id"], "severity": "warn", "title": r["title"], "text": f"check failed: {e}", "target": None,
-                        "where": None, "fix": None, "blocks": False})
+    # the rules only read: within one run each mesh file is decoded once and the scene's world matrices worked out once
+    with pr.store.reading(), SC.reading():
+        for r in RULES:
+            if stage and r["stage"] != stage:
+                continue
+            try:
+                for f in r["check"](ctx) or []:
+                    f.setdefault("rule", r["id"])
+                    out.append(f)
+            except Exception as e:  # a broken rule is reported, never hides the others
+                out.append({"rule": r["id"], "severity": "warn", "title": r["title"], "text": f"check failed: {e}", "target": None,
+                            "where": None, "fix": None, "blocks": False})
     order = {"bad": 0, "warn": 1, "info": 2}
     out.sort(key=lambda f: (order.get(f["severity"], 3), f["rule"]))
     return out
@@ -79,6 +83,35 @@ def x01(c):
     P, _ = c.line()
     if len(P) < 10:
         return [_f(_r("X-01"), f"the AI line has {len(P)} points (at least 10 needed)", fix={"kind": "manual", "label": "draw the line"})]
+
+
+@rule("X-09", "Not a closed lap", "bad", "pre-build", blocks=True)
+def x09(c):
+    """A drag strip, hill climb or rally stage (ks_drag, trento-bondone): the importer closes the AI line with a straight chord
+    from its end back to its start, and the build then failed on 'the racing line kinks 180 deg' or on the terrain. Silent once
+    the line no longer ends in that chord (the user drew a closed one): most of the chord's points moved, or the line no longer
+    doubles back onto it (a redrawn lap that merely ends in a straight as long as the old gap). One nudged point is not a lap."""
+    P, L = c.line()
+    gap = float(L.get("open_gap") or 0.0)
+    if gap <= 0 or len(P) < 10:
+        return
+    step = float(np.median(np.linalg.norm(np.diff(P, axis=0), axis=1))) or 3.0
+    k = max(3, min(len(P) - 2, int(round(gap / step)) - 1))
+    a, b = P[-k], P[0]
+    ch = b - a
+    n = float(np.linalg.norm(ch))
+    if n < 0.5 * gap:
+        return
+    q = P[-k:] - a
+    off = np.linalg.norm(q - np.outer(q @ ch / (n * n), ch), axis=1)
+    if float((off > 1.0).mean()) > 0.2:
+        return
+    from .. import geometry as G
+    if G.closing_turn(P[:len(P) - k]) <= 45.0:
+        return
+    return [_f(_r("X-09"), f"this is a point-to-point track: the AI line ends {gap:.0f} m from where it starts (a drag strip, hill "
+               "climb or stage). Heat 5 races closed laps only", where=P[-k],
+               fix={"kind": "manual", "label": "draw a closed racing line, or pick a circuit"})]
 
 
 @rule("T-08", "AI line has no side widths", "bad", "pre-build", blocks=True)
@@ -165,7 +198,38 @@ def l03(c):
 def x02(c):
     lane = (c.track.get("pit") or {}).get("lane") or []
     if len(lane) < 2:
+        # pit stalls but no lane (an Assetto Corsa track without ai/pit_lane.ai): a lane beside the stalls can be worked out
+        st = [s for s in (c.track.get("pit") or {}).get("stalls") or [] if s.get("p")]
+        if len(st) >= 2 and len((c.track.get("line") or {}).get("points") or []) >= 10:
+            return [_f(_r("X-02"), f"the track came without a pit lane; it has {len(st)} pit stalls to run one past",
+                       fix={"kind": "auto", "op": "lane_from_stalls", "label": "make a pit lane beside the pit stalls"})]
+        if len((c.track.get("line") or {}).get("points") or []) >= 40:
+            return [_f(_r("X-02"), "the track came without a pit lane and pit stalls",
+                       fix={"kind": "auto", "op": "lane_where_free", "label": "make a pit lane where there is room"})]
         return [_f(_r("X-02"), "the pit lane has fewer than 2 points", fix={"kind": "manual", "label": "draw the pit lane"})]
+    P, _ = c.line()
+    ln = c.track.get("line") or {}
+    if len(P) < 40 or len(ln.get("left") or []) != len(P) or len(ln.get("right") or []) != len(P):
+        return
+    # a pit lane that never leaves the track (many converted AC tracks: pit_lane.ai is a copy of the racing line)
+    from scipy.spatial import cKDTree
+    from .. import geometry as G
+    wide = np.c_[np.asarray(ln["left"], float), np.asarray(ln["right"], float)]
+    lft, tree = G.left_of(G.tangents(P, True)), cKDTree(P[:, [0, 2]])
+
+    def outside(q):
+        q = np.asarray(q, float).reshape(-1, 3)
+        _, k = tree.query(q[:, [0, 2]])
+        lat = np.einsum("ij,ij->i", (q - P[k])[:, [0, 2]], lft[k][:, [0, 2]])
+        return np.abs(lat) - np.where(lat > 0, wide[k, 0], wide[k, 1])
+    lane = np.asarray(lane, float).reshape(-1, 3)
+    if (outside(lane) > 1.0).any() or np.hypot(*(lane[0] - lane[-1])[[0, 2]]) > 60 and len(lane) < 0.8 * len(P):
+        return
+    st = np.asarray([x["p"] for x in (c.track.get("pit") or {}).get("stalls") or [] if x.get("p")], float).reshape(-1, 3)
+    own = len({tuple(q) for q in np.round(st, 1)}) >= 12 and (outside(st) > 2.5).mean() > 0.9 and (outside(st) < 40).mean() > 0.9
+    return [_f(_r("X-02"), "the pit lane runs on the racing line all the way round (a copy of the AI line): there is no pit road to drive",
+               fix={"kind": "auto", "op": "lane_from_stalls" if own else "lane_where_free",
+                    "label": "make a pit lane beside the pit stalls" if own else "make a pit lane where there is room"})]
 
 
 @rule("X-03", "Start / finish line missing", "bad", "pre-build", blocks=True)
@@ -210,7 +274,7 @@ def t12(c):
         return
     out = []
     for nm, q in (("entry", lane[0]), ("exit", lane[-1])):
-        d = float(np.linalg.norm(P - q, axis=1).min())
+        d = float(np.hypot(*(P - q)[:, [0, 2]].T).min())     # in plan, as its repair (extend_lane) measures it
         if d > 15:
             out.append(_f(_r("T-12"), f"pit {nm} is {d:.0f} m from the racing line", where=q, fix={"kind": "auto", "op": "extend_lane"}))
     return out
@@ -282,6 +346,37 @@ def x00(c):
     vis = [n for n in c.scene["nodes"].values() if n["kind"] == "mesh" and n.get("in_game") and not n.get("deleted")]
     if not vis:
         return [_f(_r("X-00"), "no object is marked 'in game'")]
+
+
+NR2003_TEXTURES_FIXED = (1, 0, 5)          # the first version that reads every NR2003 texture format (importers/nr2003/mip.py)
+
+
+def _ver(s):
+    import re
+    v = tuple(int(x) for x in re.findall(r"\d+", str(s or ""))[:3])
+    return v + (0,) * (3 - len(v))
+
+
+@rule("X-08", "NR2003 textures read by an older version", "warn", "pre-build")
+def x08(c):
+    """Up to 1.0.4 the reader took DXT3 textures for DXT5 (noisy fences, horizons, tree shadows) and uncompressed ones for DXT
+    blocks (coloured noise). A project keeps the pictures it was imported with: read them again from the track's own files."""
+    src = c.header.get("source") or {}
+    if src.get("kind") != "nr2003" or (c.settings or {}).get("nr2003_textures"):
+        return
+    try:
+        ver = (c.pr.source_doc("import") or {}).get("studio")
+    except Exception:
+        ver = None
+    if not ver or _ver(ver) >= NR2003_TEXTURES_FIXED:
+        return
+    if not any((m.get("src") or {}).get("kind") == "mip" for m in c.scene["materials"].values()):
+        return
+    what = (f"imported with Track Studio {ver}, which misread some NR2003 textures (see-through parts such as fences came out "
+            "noisy, uncompressed textures as coloured noise)")
+    if os.path.isdir(src.get("path") or ""):
+        return [_f(_r("X-08"), what, fix={"kind": "auto", "op": "reread_textures", "label": "read the textures again from the track"})]
+    return [_f(_r("X-08"), what + f"; the track folder {src.get('path')} is gone", fix={"kind": "manual", "label": "import the track again"})]
 
 
 @rule("X-07", "Source track folder gone", "bad", "pre-build", blocks=True)

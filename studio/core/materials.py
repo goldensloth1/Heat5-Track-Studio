@@ -10,6 +10,8 @@ import struct
 
 from PIL import Image
 
+from . import teximg
+
 SLOT_ALIASES = {"diffuse": ("txDiffuse",)}     # AC keeps the kn5 slot name next to "diffuse": both point at one texture
 
 
@@ -118,8 +120,7 @@ def resize_texture(pr, mid, slot, max_size):
     max_size = int(max_size)
     if max_size < 16 or max_size > 8192:
         raise ValueError("size 16..8192")
-    im = Image.open(pr.store.path("tex", ref))
-    im.load()
+    im = teximg.open_file(pr.store.path("tex", ref))
     w, h = im.size
     if max(w, h) <= max_size:
         raise ValueError(f"already {w} x {h}")

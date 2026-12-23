@@ -18,8 +18,8 @@ const STEPS = [
 const CHECKED = STEPS.slice(1, -1).filter((s) => s.id !== 'names');   // the 6 steps the progress bar counts (names has no checks)
 const RULE_STEP = {
   'X-04': 'surfaces', 'C-02': 'surfaces', 'C-03': 'surfaces', 'C-04': 'surfaces',
-  'C-05': 'look', 'C-06': 'look', 'X-07': 'look',
-  'X-01': 'ai', 'T-08': 'ai', 'D-01': 'ai', 'D-02': 'ai', 'D-05': 'ai', 'D-07': 'ai', 'C-01': 'ai', 'C-07': 'ai', 'H-05': 'ai',
+  'C-05': 'look', 'C-06': 'look', 'X-07': 'look', 'X-08': 'look',
+  'X-01': 'ai', 'X-09': 'ai', 'T-08': 'ai', 'D-01': 'ai', 'D-02': 'ai', 'D-05': 'ai', 'D-07': 'ai', 'C-01': 'ai', 'C-07': 'ai', 'H-05': 'ai',
   'X-02': 'pits', 'T-07': 'pits', 'T-11': 'pits', 'T-12': 'pits', 'H-03': 'pits', 'H-04': 'pits', 'P-40': 'pits',
   'X-03': 'start',
   'D-12': 'info', 'D-14': 'info', 'D-15': 'info',
@@ -588,7 +588,7 @@ function tabBuild(b) {
       <span class="muted small">The base track needs enough colliders for this track's collision, so the studio works the collision out first (a minute or so, once; the build reuses it).</span></div>`));
     clearTimeout(St.fitPoll);
     St.fitPoll = setTimeout(() => { if (St.tab === 'build') { St.fit = null; loadFit(); } }, 4000);
-  } else if (use) b.appendChild(h(`<div class="issue info" style="display:block"><b>Built inside: ${esc(use.name)}</b> ${s.h5_donor_choice ? '(your choice)' : `(picked automatically${fit.why ? ': ' + esc(fit.why) : use.why?.length ? ': ' + esc(use.why.join(', ')) : ''})`}<br>
+  } else if (use) b.appendChild(h(`<div class="issue info" style="display:block"><b>Built inside: ${esc(use.name)}</b> ${s.h5_donor_choice && !fit.choice_problem ? '(your choice)' : `(picked automatically${fit.why ? ': ' + esc(fit.why) : use.why?.length ? ': ' + esc(use.why.join(', ')) : ''})`}<br>
     <span class="muted small">Heat 5 has no way to make a new scene, so the track is written into a copy of a stock track (its physics, AI, grid, cameras and race settings). Its scenery is replaced by yours; the stock track itself stays as it is in the game.</span></div>`));
   else if (!fit) loadFit();
   const open = CHECKED.map((st) => [st, level(st.id)]).filter((x) => x[1] !== 'ok');

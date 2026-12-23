@@ -36,12 +36,21 @@ def run(pr, fix):
     sc, tr = pr.scene, pr.track
     if op == "fill_stalls":
         return _track_tool(pr, "fill_stalls", count=40)
+    if op == "auto_base":                              # H-02: a base track of the wrong kind was chosen
+        se = pr.settings or {}
+        if not se.get("h5_donor_choice"):
+            raise RepairError("the base track is picked automatically already")
+        return "Base track: automatic (best fit)", [{"doc": "settings", "path": ["h5_donor_choice"], "old": se["h5_donor_choice"]}]
     if op == "measure_edges":
         return _track_tool(pr, "measure_widths")
     if op == "settle_line":
         return _track_tool(pr, "drape_all")
-    if op in ("auto_grid", "seam_repair"):
+    if op in ("auto_grid", "seam_repair", "extend_lane"):
         return _track_tool(pr, op)
+    if op == "lane_from_stalls":
+        return _track_tool(pr, "pit_from_stalls")
+    if op == "lane_where_free":
+        return _track_tool(pr, "pit_where_free")
     if op == "auto_gates":
         return _track_tool(pr, "auto_gates")
     if op == "cap_gates":
@@ -237,4 +246,60 @@ def run(pr, fix):
         if not ch:
             raise RepairError("nothing to change")
         return f"Make {len(fix.get('ids') or [])} far-away surface object(s) apron", ch
+    if op == "reread_textures":
+        return reread_textures(pr)
     raise RepairError(f"no automatic repair for {op!r}")
+
+
+def reread_textures(pr):
+    """Read an NR2003 project's textures again from the track's own files (the reader up to 1.0.4 misread DXT3 and the
+    uncompressed formats). A texture the user replaced stays; blend mode and glow follow the corrected picture, except where the
+    user set them by hand (a value that is no longer the imported one is theirs)."""
+    import io
+    import os
+    from PIL import Image
+    from ..importers.nr2003 import importer as NI, mip as MP
+    from ..importers.nr2003.dat import DatArchive
+    src = pr.header.get("source") or {}
+    folder = src.get("path") or ""
+    if src.get("kind") != "nr2003" or not os.path.isdir(folder):
+        raise RepairError("the NR2003 track folder is gone: import the track again")
+    arc = NI.LooseFirst(DatArchive(NI.find_dat(folder)), folder)
+    first = (pr.source_doc("scene") or {}).get("materials") or {}
+    ch, n, failed = [], 0, 0
+    for mid, m in pr.scene["materials"].items():
+        s = m.get("src") or {}
+        if s.get("kind") != "mip" or not s.get("ref"):
+            continue
+        old = (m.get("tex") or {}).get("diffuse")
+        if mid in first and old != ((first[mid].get("tex") or {}).get("diffuse")):
+            continue                                   # the user's own picture
+        stored = arc.find(s["ref"])
+        if not stored:
+            continue                                   # NR2003's shared textures (sky, flags): not in the track's files
+        try:
+            mp = MP.read_mip(arc.read(stored))
+        except Exception:
+            failed += 1
+            continue
+        buf = io.BytesIO()
+        Image.fromarray(NI.bleed(mp["rgba"])).save(buf, "PNG", compress_level=3)
+        ref = pr.store.put("tex", buf.getvalue(), "png")
+        mode = MP.alpha_mode(s["ref"], mp["rgba"])
+        want = {"blend": {"glow": "blend"}.get(mode, mode), "glow": mode == "glow"}
+        want["shader"] = "ksPerPixelAT" if want["blend"] == "cutout" else "ksPerPixel"
+        if ref != old:
+            ch.append({"doc": "scene", "path": ["materials", mid, "tex", "diffuse"], "old": old, "new": ref})
+            n += 1
+        if mid in first and any(m.get(k) != first[mid].get(k) for k in ("blend", "glow")):
+            continue                                   # blend or glow set by hand since the import: the user's choice stays
+        for k, v in want.items():
+            if m.get(k) != v and not (k == "shader" and m.get(k) not in (None, "ksPerPixel", "ksPerPixelAT")):
+                c = {"doc": "scene", "path": ["materials", mid, k], "new": v}
+                if k in m:
+                    c["old"] = m[k]
+                ch.append(c)
+    se = pr.settings
+    ch.append({"doc": "settings", "path": ["nr2003_textures"], **({"old": se["nr2003_textures"]} if "nr2003_textures" in se else {}), "new": 2})
+    return (f"Read the NR2003 textures again ({n} corrected" + (f", {failed} unreadable" if failed else "") + ")"), ch
+

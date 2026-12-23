@@ -47,10 +47,8 @@ class Ground:
         if len(self.t):
             lo = np.floor(self.t[:, :, [0, 2]].min(1) / cell).astype(int)
             hi = np.floor(self.t[:, :, [0, 2]].max(1) / cell).astype(int)
-            for k in range(len(self.t)):
-                for a in range(lo[k, 0], hi[k, 0] + 1):
-                    for b in range(lo[k, 1], hi[k, 1] + 1):
-                        self.bins.setdefault((a, b), []).append(k)
+            self.bins = G.grid_bins(lo, hi)
+        self.plain = G.plain(self.t)
         self.wa = np.concatenate(wa) if wa else np.zeros((0, 2))
         self.wb = np.concatenate(wb) if wb else np.zeros((0, 2))
         keep = np.linalg.norm(self.wb - self.wa, axis=1) > 0.02          # vertical edges project to points
@@ -59,16 +57,26 @@ class Ground:
         if len(self.wa):
             lo = np.floor(np.minimum(self.wa, self.wb) / cell).astype(int)
             hi = np.floor(np.maximum(self.wa, self.wb) / cell).astype(int)
-            for k in range(len(self.wa)):
-                for a in range(lo[k, 0], hi[k, 0] + 1):
-                    for b in range(lo[k, 1], hi[k, 1] + 1):
-                        self.wbins.setdefault((a, b), []).append(k)
+            self.wbins = G.grid_bins(lo, hi)
+
+    def at_many(self, P):
+        """at(x, z, near_y=y) for many points (N, 3) at once -> the list of (surface key, height) at() gives one by one
+        (geometry.under: the same arithmetic in the same order; tests/test_batch_pins)."""
+        P = np.asarray(P, np.float64).reshape(-1, 3)
+        if not (self.plain and G.plain(P)):                # NaN / infinity somewhere: one by one, as it always was
+            return [self.at(p[0], p[2], p[1]) for p in P]
+        tri, y = G.under(self.t, self.bins, self.cell, P)
+        return [(self.keys[k], h) if k >= 0 else (None, None) for k, h in zip(tri.tolist(), y)]
 
     def at(self, x, z, near_y=None):
         """(surface key, height) of the drivable triangle under (x, z), nearest to near_y; (None, None) off the mesh."""
         ks = self.bins.get((int(math.floor(x / self.cell)), int(math.floor(z / self.cell))))
         if not ks:
             return None, None
+        if len(ks) > 16 and self.plain and all(isinstance(v, float) for v in (x, z, near_y)) and G.plain((x, z, near_y)):
+            # a cell of a dense mesh (hundreds of triangles): all of them at once, the same arithmetic (geometry.under)
+            tri, y = G.under(self.t, self.bins, self.cell, (x, near_y, z))
+            return (self.keys[tri[0]], y[0]) if tri[0] >= 0 else (None, None)
         best = None
         for k in ks:
             a, b, c = self.t[k]

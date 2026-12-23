@@ -78,7 +78,7 @@ def c01(c):
         return []
     g, view = PH.ground(c.pr)
     racing = {k for k, s in view.d["surfaces"].items() if (s or {}).get("zone") == "RACING"} or {"ROAD", "KERB"}
-    off = [i for i, p in enumerate(P) if g.at(p[0], p[2], p[1])[0] not in racing]
+    off = [i for i, (key, _) in enumerate(g.at_many(P)) if key not in racing]      # g.at() of every point, all at once
     out = []
     for a, b in _runs(off)[:20]:
         out.append(_f(RULE["C-01"], f"racing line points {a}-{b} ({b - a + 1}) have no racing surface under them",
@@ -152,10 +152,17 @@ def c04(c):
                fix={"kind": "auto", "op": "seam_repair", "label": "close the gaps, drop the overlaps 3 cm under the road"})]
 
 
+def _materials(c):
+    """materials.report once per run of the checks (C-05 and C-06 each made it: every texture file opened twice)."""
+    if "materials" not in c._c:
+        from . import materials as MT
+        c._c["materials"] = MT.report(c.pr)
+    return c._c["materials"]
+
+
 @_reg("C-05", "Missing texture or material", "bad")
 def c05(c):
-    from . import materials as MT
-    r = MT.report(c.pr)
+    r = _materials(c)
     out = []
     src = (c.pr.source_doc("scene") or {}).get("materials") or {}
     for m in r["missing_textures"][:20]:
@@ -173,8 +180,7 @@ def c05(c):
 
 @_reg("C-06", "Unused materials", "info")
 def c06(c):
-    from . import materials as MT
-    r = MT.report(c.pr)
+    r = _materials(c)
     held = {n["material"] for n in c.scene["nodes"].values() if n.get("material")}
     free = [m for m in r["unused"] if m not in held]
     if free:
