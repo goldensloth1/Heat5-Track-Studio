@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.1
+
+- Fixed: importing an Assetto Corsa track failed with "Permission denied ... unpacked-<name>.kn5" when the track came with a
+  Content Manager unpacked-model folder. Those folders are now skipped.
+- If Windows really blocks a track file (for example a studio folder inside OneDrive), the error now says what to do.
+
 ## 1.0.0
 
 First public release.

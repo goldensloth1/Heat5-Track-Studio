@@ -32,7 +32,8 @@ def read_models_ini(folder, layout):
     """-> [(file, {position, rotation, section})] (dynamic objects skipped, like AC's static scene)."""
     ini = os.path.join(folder, f"models_{layout}.ini" if layout else "models.ini")
     if not os.path.exists(ini):
-        return [(f, {}) for f in sorted(os.listdir(folder)) if f.lower().endswith(".kn5")]
+        # only real files: Content Manager's "unpacked-<name>.kn5" folders end in .kn5 too
+        return [(f, {}) for f in sorted(os.listdir(folder)) if f.lower().endswith(".kn5") and os.path.isfile(os.path.join(folder, f))]
     out, sec, cur = [], "", None
     for line in open(ini, encoding="utf-8", errors="replace"):
         line = line.split(";", 1)[0].strip()
@@ -148,8 +149,16 @@ def import_ac(store, folder, layout=None, log=print):
             log(f"missing {f}, skipped")
             rep["missing_files"].append(f)
             continue
+        if not os.path.isfile(path):
+            log(f"{f} is a folder, not a model file (an unpacked copy?): skipped")
+            continue
         log(f"reading {f} ...")
-        k = KN5.read(path, with_texture_data=True)
+        try:
+            k = KN5.read(path, with_texture_data=True)
+        except PermissionError:
+            raise RuntimeError(f"Windows won't let the studio read {f}. If the studio folder is inside OneDrive, move it somewhere "
+                               "outside OneDrive (for example C:\\Heat 5 Track Studio) or make the files available offline, and close "
+                               "any program that has the track open, then import again.")
         rep["files"] += 1
         texref = {}
         for t in k["textures"]:

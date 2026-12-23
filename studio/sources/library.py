@@ -142,7 +142,7 @@ def scan_ac_track(folder):
     ui_dir = os.path.join(folder, "ui")
     if not os.path.isdir(ui_dir):
         return None
-    if not any(n.lower().endswith(".kn5") for n in os.listdir(folder)):
+    if not any(n.lower().endswith(".kn5") and os.path.isfile(os.path.join(folder, n)) for n in os.listdir(folder)):
         return None
     layouts = []
     top = os.path.join(ui_dir, "ui_track.json")

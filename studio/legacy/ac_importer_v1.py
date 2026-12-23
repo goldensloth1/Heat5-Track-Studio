@@ -46,7 +46,7 @@ def read_models_ini(folder, layout):
     ini = os.path.join(folder, f"models_{layout}.ini" if layout else "models.ini")
     files = []
     if not os.path.exists(ini):
-        return [f for f in os.listdir(folder) if f.lower().endswith(".kn5")]
+        return [f for f in os.listdir(folder) if f.lower().endswith(".kn5") and os.path.isfile(os.path.join(folder, f))]
     sec = ""
     for line in open(ini, encoding="utf-8", errors="replace"):
         line = line.strip()
@@ -219,7 +219,7 @@ def upgrade_materials(pr, log=print):
     tex_done, ml_done = {}, set()
     for f, items in by_file.items():
         path = os.path.join(src.get("path", ""), f)
-        if not os.path.exists(path):
+        if not os.path.isfile(path):
             continue
         k = kn5.read(path, with_texture_data=True)
         texdata = {t["name"]: t.get("data") for t in k["textures"]}
@@ -385,8 +385,8 @@ def import_ac(store, folder, layout=None, pid=None, log=print):
     n_obj = 0
     for f in files:
         path = os.path.join(folder, f)
-        if not os.path.exists(path):
-            log(f"missing {f}, skipped")
+        if not os.path.isfile(path):
+            log(f"missing {f} (or a folder), skipped")
             continue
         log(f"reading {f} ...")
         k = kn5.read(path, with_texture_data=True)
