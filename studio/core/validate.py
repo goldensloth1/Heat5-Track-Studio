@@ -280,6 +280,30 @@ def t12(c):
     return out
 
 
+@rule("T-13", "Pit road too close to the racing line", "warn", "pre-build")
+def t13(c):
+    """Beside the stalls the pit lane needs 6 m to the racing line somewhere, else the build stops: "never gets clear of the racing surface"."""
+    P, _ = c.line()
+    pit = c.track.get("pit") or {}
+    lane = np.asarray(pit.get("lane") or [], float).reshape(-1, 3)
+    st = np.asarray([s["p"] for s in pit.get("stalls") or [] if s.get("p")], float).reshape(-1, 3)
+    if len(P) < 10 or len(lane) < 5 or len(st) < 2:
+        return
+    from scipy.spatial import cKDTree
+    k = cKDTree(lane[:, [0, 2]]).query(st[:, [0, 2]])[1]
+    part = lane[k.min():k.max() + 1]
+    # to the line itself, not only to its points
+    a, b = P[:, [0, 2]], np.roll(P, -1, 0)[:, [0, 2]]
+    v = b - a
+    far = []
+    for q in part[:, [0, 2]]:
+        t = np.clip(((q - a) * v).sum(1) / np.maximum((v * v).sum(1), 1e-9), 0, 1)
+        far.append(float(np.hypot(*(a + v * t[:, None] - q).T).min()))
+    if len(far) and max(far) < 6.0:
+        return [_f(_r("T-13"), f"beside the stalls the pit lane is at most {max(far):.1f} m from the racing line; Heat 5 needs 6 m or more", where=part[len(part) // 2],
+                   fix={"kind": "manual", "label": "move the pit lane onto the pit road (Pit road step), or the racing line away from it"})]
+
+
 @rule("D-13", "Grid larger than the stalls", "info", "pre-build")
 def d13(c):
     g, st = c.track.get("grid") or [], (c.track.get("pit") or {}).get("stalls") or []

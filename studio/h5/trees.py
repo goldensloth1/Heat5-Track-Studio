@@ -39,6 +39,20 @@ def _pieces(P, T):
     return connected_components(g, directed=False)[1][J[:, 0]]
 
 
+def wall_row(P, T):
+    """Is this solid piece a stretch of wall (all of it in one plane)? NR2003 paints rows of trees on walls, piece by piece; a piece 19 m long
+    and 15 m high passed for one tree, and the rest of it stayed solid with nothing drawn (AVUS, 516 m of invisible wall). A solid tree
+    has panels that cross."""
+    P, T = np.asarray(P, np.float64), np.asarray(T, np.int64)
+    n = np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]])
+    A = np.hypot(n[:, 0], n[:, 2])
+    k = A > 1e-6 + 0.3 * np.abs(n[:, 1])
+    if not k.any():
+        return False
+    d = n[k][:, [0, 2]] / A[k][:, None]
+    return bool((np.abs(d @ d[A[k].argmax()]) > 0.7).all())
+
+
 def find(P, U, T):
     """-> (trees, rest): trees = [dict(foot, height, width, yaw, rect (u0, v0, u1, v1), flip, tris)], rest = the triangles that are none.
     A flat tree: upright panels only, 2 to 45 m high, no wider than 1.7 x its height, all showing the same upright part of the picture."""

@@ -454,6 +454,9 @@ def _build(pr, out_dir, tw, log):
 
     # ---------------------------------------------------------------- meshes
     groups = {}
+    from .trees import wall_row
+    trees_on = (d.get("settings") or {}).get("trees_3d") not in (False, "flat")
+    rows = {}                  # solid walls with trees painted on them: never one 3D tree each (trees.wall_row)
     nflip = 0
     for o in d["objects"]:
         if o.get("deleted") or not o.get("render", True):
@@ -494,9 +497,12 @@ def _build(pr, out_dir, tw, log):
                 u_, inv = np.unique(Tc.ravel(), return_inverse=True)
                 groups.setdefault(zk, []).append((P[u_], N[u_], U[u_], inv.reshape(-1, 3), o.get("cast_shadows", True)))
             continue
-        groups.setdefault(mk, []).append((P, N, U, T, o.get("cast_shadows", True)))
-    if (d.get("settings") or {}).get("trees_3d") not in (False, "flat"):
+        row = o.get("physics") == "WALL" and trees_on and wall_row(P, T)
+        (rows if row else groups).setdefault(mk, []).append((P, N, U, T, o.get("cast_shadows", True)))
+    if trees_on:
         trees_3d(groups, materials, main_fn, d, col, y_off, tw, log)
+    for mk, L in rows.items():
+        groups.setdefault(mk, []).extend(L)
         grass_tufts(groups, materials, main_fn, ml_zones, ground, road, d, col, y_off, log)
     lift_dark(groups, materials, None, d, col, y_off, tw, log)
     lift_dark(groups, materials, ground, d, col, y_off, tw, log)

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.13
+
+A build error on pit roads with open tarmac, and invisible tree walls. Build a track again to get the fixes. Checked in a built track and an
+offline race, not yet in the game.
+
+- **Fixed: "the pit lane never gets clear of the racing surface"** on tracks with open tarmac between the track and pit road. The track's edge now
+  ends in front of pit road there. A pit lane that lies on the racing line itself is pointed out before the build.
+- **Fixed: invisible walls where a track has trees painted on its walls** (many NR2003 road courses). Each piece of such a wall was turned into a
+  single 3D tree and the rest of it stayed solid with nothing drawn. These walls now keep their own picture.
+
 ## 1.0.12
 
 Fix buttons, pit stalls and pit roads, missing barriers, and much less memory for big tracks. Build a track again to get the fixes. Checked in

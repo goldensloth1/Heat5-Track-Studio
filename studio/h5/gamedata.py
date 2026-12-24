@@ -1004,6 +1004,20 @@ def _build_lanes(pr, did, out_dir, log=print):
     try:
         return _build(pr, did, out_dir, log, 0)
     except DataError as e:
+        if "never gets clear" in str(e) or "no clear stretch of pit lane" in str(e):
+            log("  the track's edges reach across the pit road (open tarmac between them): once more with the edges in front of the pit road")
+            try:
+                return _build(pr, did, out_dir, log, 0, pit_apart=True)
+            except DataError as e2:
+                gone = any(x in str(e2) for x in ("never gets clear", "no clear stretch of pit lane"))
+                if "lonidx goes in reverse" not in str(e2):
+                    raise (e if gone else e2) from None         # what is in the way now, once the pit road is clear
+                for how in (dict(gentle=1), dict(gentle=0, hairpins=False), dict(gentle=1, hairpins=False)):
+                    try:
+                        return _build(pr, did, out_dir, log, pit_apart=True, **how)
+                    except DataError:
+                        continue
+                raise e2 from None
         if "lonidx goes in reverse" not in str(e):
             if not any(x in str(e) for x in ("narrower than", "track edges jump", "racing line kinks", "tighter than the track is wide")):
                 raise
@@ -1028,7 +1042,34 @@ def _build_lanes(pr, did, out_dir, log=print):
             raise e from None
 
 
-def _build(pr, did, out_dir, log, gentle, hairpins=True, step=STEP):
+PIT_APART = 4.2            # m from the middle of the pit lane to the track's edge where nothing stands between the two
+
+
+def before_pit_road(R, Lv, lefts, rights, lane, at, reach=40, least=3.0, ramp=0.1):
+    """The track's edges brought in where they reach across the pit road beside the stalls: with open tarmac between the two the measured
+    racing surface goes on to the pit wall, and Heat 5 then finds no pit road beside the track. lane: 1 m points, at: the stalls'
+    points on it. -> (lefts, rights, metres of track changed)"""
+    from scipy.spatial import cKDTree
+    n, two = len(R), [np.full(len(R), np.inf), np.full(len(R), np.inf)]
+    a, b = max(min(at) - reach, 0), min(max(at) + reach + 1, len(lane))
+    _, j = cKDTree(R[:, [0, 2]]).query(lane[a:b][:, [0, 2]])
+    o = np.einsum("ij,ij->i", (lane[a:b] - R[j])[:, [0, 2]], Lv[j][:, [0, 2]])
+    for i, x in zip(j, o):
+        k = 0 if x > 0 else 1
+        for q in (i - 1, i, i + 1):
+            two[k][q % n] = min(two[k][q % n], max(abs(x) - PIT_APART, least))
+    out, m = [], np.zeros(n, bool)
+    for e, cap in zip((lefts, rights), two):
+        if np.isfinite(cap).any():                            # in and out again gently: 1 m in 10
+            i = np.where(np.isfinite(cap))[0]
+            far = np.abs((np.arange(n)[:, None] - i[None] + n // 2) % n - n // 2)
+            cap = (far * ramp + cap[i][None]).min(1)
+        m |= e > cap + 0.05
+        out.append(np.minimum(e, cap))
+    return out[0], out[1], int(m.sum())
+
+
+def _build(pr, did, out_dir, log, gentle, hairpins=True, step=STEP, pit_apart=False):
     d = pr.d
     fx = json.load(open(os.path.join(CAT.donor_dir(did), "facts.json")))
     meta = json.load(open(os.path.join(out_dir, "collision.json")))
@@ -1133,6 +1174,13 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True, step=STEP):
     n_fix = int((fix_l | fix_r).sum())
     if n_fix:
         log(f"  track edges: {n_fix} of {lap_m} m taken from the measured racing surface (the editor's edges disagreed there)")
+    pit_ = d.get("pit") or {}
+    if pit_apart and pit_.get("stalls") and len(pit_.get("lane") or []) > 4:
+        A_ = resample(to_h5(pit_["lane"], y_off), 1.0, closed=False)[0]
+        lefts_raw, rights_raw, n_in = before_pit_road(R, Lv, lefts_raw, rights_raw, A_, [near(A_, to_h5(s_["p"], y_off)) for s_ in pit_["stalls"]])
+        ml, mr = np.minimum(ml, lefts_raw), np.minimum(mr, rights_raw)
+        if n_in:
+            log(f"  track edges: brought in over {n_in} m so that they end in front of the pit road")
     if (d.get("info") or {}).get("kind") != "road" and not (d.get("settings") or {}).get("taught_laps"):
         from . import pace as pace_
         el, er = (median_filter(e, 15, mode="wrap") for e in (lefts_raw, rights_raw))

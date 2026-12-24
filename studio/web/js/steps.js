@@ -20,7 +20,7 @@ const RULE_STEP = {
   'X-04': 'surfaces', 'C-02': 'surfaces', 'C-03': 'surfaces', 'C-04': 'surfaces',
   'C-05': 'look', 'C-06': 'look', 'X-07': 'look', 'X-08': 'look', 'X-10': 'look',
   'X-01': 'ai', 'X-09': 'ai', 'T-08': 'ai', 'D-01': 'ai', 'D-02': 'ai', 'D-05': 'ai', 'D-07': 'ai', 'C-01': 'ai', 'C-07': 'ai', 'H-05': 'ai',
-  'X-02': 'pits', 'T-07': 'pits', 'T-11': 'pits', 'T-12': 'pits', 'H-03': 'pits', 'H-04': 'pits', 'P-40': 'pits',
+  'X-02': 'pits', 'T-07': 'pits', 'T-11': 'pits', 'T-12': 'pits', 'T-13': 'pits', 'H-03': 'pits', 'H-04': 'pits', 'P-40': 'pits',
   'X-03': 'start',
   'D-12': 'info', 'D-14': 'info', 'D-15': 'info',
   'X-00': 'build', 'C-09': 'build', 'H-01': 'build', 'H-02': 'build', 'H-06': 'build',
