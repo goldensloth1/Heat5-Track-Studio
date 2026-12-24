@@ -193,6 +193,11 @@ def build(pr, did, gp, out_dir, version, log=print):
     if ai:
         lines.append("# AI step (passing / AI grip): Heat 5's per-track AI values for this track's races, applied by H5TrackLoader\\plugins\\H5TrackStudio.TrackAI.dll (H5 Core has no setting for them)")
         lines += [f"ai.{k} = {v}" for k, v in ai]
+    if not dirt:
+        pl = aitune.pit_lines(ck, did)
+        lines.append("# the lanes the AI uses on pit road (the base's own numbers are made for the base's pit road); applied by the same plugin")
+        lines += [f"ai.{k} = {v}" for k, v in pl]
+        log("  pit road: two lanes beside the stalls for the AI" + (", and it looks for pit road on the side this track has it" if len(pl) > len(aitune.PIT_LANES) else ""))
     lines += ["# practice, qualifying, stage 1, 2, 3", "hours = 12 13 14 14.5 15", "skies = 0 1 0 0 1",
               f"diag_root = {fx['root']}", "diag_prefix = TS_"]
     open(os.path.join(out, "slot.txt"), "w", encoding="utf-8").write("\n".join(lines) + "\n")

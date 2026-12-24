@@ -475,6 +475,10 @@ def import_ac(store, folder, layout=None, log=print):
         d["sf"] = {"l": refs["AC_TIME_0_L"][3, :3].tolist(), "r": refs["AC_TIME_0_R"][3, :3].tolist()}
     from ... import geometry as G
     lbase = os.path.join(folder, layout) if layout else folder
+    if layout and not os.path.isdir(lbase) and os.path.isdir(os.path.join(folder, "ai")):
+        # the main layout listed by name only (Long Beach 2024: ui/<name>, no folder of its own): its AI line is the track folder's
+        lbase = folder
+        log(f"layout {layout} has no folder of its own: AI line and cameras from the track's main folder")
     for sub in ("ai", "offline_ai"):
         fa = os.path.join(lbase, sub, "fast_lane.ai")
         if os.path.exists(fa):

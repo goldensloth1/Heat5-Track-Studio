@@ -246,3 +246,169 @@ def open_pit_counter(P, lane, stalls, log=print, need=7.7, reach=7.5):
     log(f"  pit road is only {np.median((crew + other)[j][tight[j]]):.1f} m between its walls: the wall on the crew's side of the stalls no longer "
         f"stops cars over {b - a} m (Heat 5 needs 6 m there; it is still drawn)")
     return np.concatenate([P[~near], T[~drop]])
+
+
+SEEN_NEAR, UNSEEN_REACH, BEHIND = 0.9, 45.0, (1.0, 2.5, 4.0, 6.0, 8.0)     # m
+
+
+def _split(P, most):
+    """triangles cut until no side is longer than most -> (pieces, index of the triangle each came from)"""
+    src = np.arange(len(P))
+    for _ in range(14):
+        e = np.linalg.norm(P - np.roll(P, -1, axis=1), axis=2)
+        big = e.max(1) > most
+        if not big.any() or len(P) > 1500000:
+            break
+        B, k, r = P[big], e[big].argmax(1), np.arange(int(big.sum()))
+        a, b, c = B[r, k], B[r, (k + 1) % 3], B[r, (k + 2) % 3]
+        m = (a + b) / 2
+        P = np.concatenate([P[~big], np.stack([a, m, c], 1), np.stack([m, b, c], 1)])
+        src = np.concatenate([src[~big], src[big], src[big]])
+    return P, src
+
+
+def _firsts(x):
+    """index of one point per 0.3 m cell"""
+    c = np.floor(x / 0.3).astype(np.int64)
+    c -= c.min(0)
+    n = c.max(0) + 1
+    return np.unique((c[:, 0] * n[1] + c[:, 1]) * n[2] + c[:, 2], return_index=True)[1]
+
+
+def points_on(P, step=0.35):
+    """points all over triangles, step apart, one per 0.3 m cell"""
+    if not len(P):
+        return np.zeros((0, 3))
+    P = _split(P, 20.0)[0]                                       # so that the step holds on the longest ones too
+    m = np.clip(np.ceil(np.linalg.norm(P - np.roll(P, 1, 1), axis=2).max(1) / step), 1, 80).astype(int)
+    out = []
+    for q in np.unique(m):
+        T = P[m == q]
+        a, b = np.meshgrid(np.arange(q + 1), np.arange(q + 1), indexing="ij")
+        u = a + b <= q
+        a, b = (a[u] / q)[None, :, None], (b[u] / q)[None, :, None]
+        for k in range(0, len(T), 20000):
+            t = T[k:k + 20000]
+            x = (t[:, None, 0] * a + t[:, None, 1] * b + t[:, None, 2] * (1 - a - b)).reshape(-1, 3)
+            out.append(x[_firsts(x)])
+    out = np.concatenate(out)
+    return out[_firsts(out)]
+
+
+def unseen(W, drawn, ground, line, log=print):
+    """The walls (n, 3, 3) without invisible ones: pieces near the track where nothing upright is drawn, with ground to drive on behind them.
+
+    Many Assetto Corsa tracks have such walls in front of the drawn barrier (Bowman Gray: 6 m high, along 200 m of pit road). Where the
+    ground ends within 8 m behind one, it stays: without it a car would fall off the track's edge. drawn: the drawn triangles."""
+    from scipy.spatial import cKDTree
+    from .seal import Cover
+    if ground is None or not len(W) or not len(drawn) or len(line) < 4:
+        return W
+    L = np.asarray(line, np.float64)[:, [0, 2]]
+    kl = cKDTree(L)
+    near = lambda P, r: kl.query(P.mean(1)[:, [0, 2]])[0] < r + np.linalg.norm(P - P.mean(1, keepdims=True), axis=2).max(1)
+    n = np.cross(drawn[:, 1] - drawn[:, 0], drawn[:, 2] - drawn[:, 0])
+    D = drawn[np.abs(n[:, 1]) < 0.75 * (np.linalg.norm(n, axis=1) + 1e-12)]
+    D = D[near(D, UNSEEN_REACH + 3)] if len(D) else D
+    if not len(D):
+        return W
+    sq = np.array([1, 0.6, 1])
+    kd = cKDTree(points_on(D) * sq)
+    cand = near(W, UNSEEN_REACH)
+    n = np.cross(W[:, 1] - W[:, 0], W[:, 2] - W[:, 0])
+    cand &= (np.linalg.norm(n, axis=1) > 2e-6) & (np.abs(n[:, 1]) < FLAT * np.linalg.norm(n, axis=1))
+    # quick look first: a triangle whose own points all have something drawn close by is a drawn wall
+    ids = np.where(cand)[0]
+    P, src = _split(W[ids], 1.5)
+    far = kd.query(P.mean(1) * sq, distance_upper_bound=SEEN_NEAR)[0] > SEEN_NEAR
+    far &= kl.query(P.mean(1)[:, [0, 2]])[0] < UNSEEN_REACH
+    if not far.any():
+        return W
+    g = Cover(ground[near(ground, UNSEEN_REACH + 12)])
+    c = P.mean(1)
+    i = np.where(far)[0]
+    y = g.near(c[i], 6.0)
+    low = P[i, :, 1].min(1) < y + 1.6                                          # what a car touches; higher parts go with what is below
+    k0 = i[low & (P[i, :, 1].max(1) > y)]
+    if not len(k0):
+        return W
+    # ground behind (away from the line), without a gap
+    q = kl.query(c[k0][:, [0, 2]])[1]
+    m = np.cross(P[k0, 1] - P[k0, 0], P[k0, 2] - P[k0, 0])[:, [0, 2]]
+    m /= np.maximum(np.linalg.norm(m, axis=1), 1e-9)[:, None]
+    m *= np.where(((c[k0][:, [0, 2]] - L[q]) * m).sum(1) < 0, -1.0, 1.0)[:, None]
+    seen = cKDTree(np.r_[c[~far], [[1e9] * 3]][:, [0, 2]])                      # solid and drawn
+    last = g.near(c[k0], 6.0)
+    safe, open_ = ~np.isnan(last), ~np.isnan(last)
+    for d in BEHIND:
+        a = np.where(open_)[0]
+        if not len(a):
+            break
+        X = np.c_[c[k0[a], 0] + d * m[a, 0], last[a], c[k0[a], 2] + d * m[a, 1]]
+        real = seen.query(X[:, [0, 2]])[0] < 1.3                                 # the real wall: far enough
+        h = g.near(X, 2.0)
+        bad = ~real & (np.isnan(h) | (last[a] - h > 1.5))
+        safe[a[bad]] = False
+        open_[a[real | bad]] = False
+        last[a] = np.where(np.isnan(h), last[a], h)
+    # neighbours decide together, so that no single pieces stay standing
+    kk = cKDTree(c[k0][:, [0, 2]])
+    vote = np.array([safe[x].mean() for x in kk.query_ball_point(c[k0][:, [0, 2]], 6.0)])
+    go = k0[vote > 0.7]
+    if not len(go):
+        return W
+    # with everything not drawn over the pieces that go
+    up = np.where(far)[0]
+    drop = np.zeros(len(P), bool)
+    drop[up] = cKDTree(c[go][:, [0, 2]]).query(c[up][:, [0, 2]])[0] < 1.0
+    hit = np.unique(src[drop])
+    some = np.isin(src, hit)
+    keep = np.ones(len(W), bool)
+    keep[ids[hit]] = False
+    log(f"  walls: {len(hit)} invisible pieces near the track left out (nothing is drawn there and there is ground behind them)"
+        + (f"; {int((vote <= 0.7).sum())} stay where the ground ends behind them" if (vote <= 0.7).any() else ""))
+    return np.concatenate([W[keep], P[some & ~drop]])
+
+
+LANE_HALF, LANE_ALONG = 1.9, 40.0      # m
+
+
+def open_lane(W, lane, log=print):
+    """Walls across the pit lane opened as wide as a car (Syracuse: the source's pit exit runs through a wall at a flat angle; NR2003's
+    own cars drive through it, Heat 5's stop there). Walls beside the lane that it does not cross stay as they are."""
+    from .reach import Walls
+    from scipy.spatial import cKDTree
+    lane = np.asarray(lane, np.float64)
+    if len(lane) < 8 or not len(W):
+        return W
+    d = np.diff(lane, axis=0)
+    ln = np.linalg.norm(d, axis=1)
+    k = ln > 1e-3
+    w = Walls(np.asarray(W).reshape(-1, 3), np.arange(len(W) * 3).reshape(-1, 3))
+    s = np.r_[0, np.cumsum(ln)]
+    a = np.where(k)[0]
+    hit = np.zeros(len(a), bool)
+    for h in (0.35, 0.8):
+        hit |= w.first(lane[a] + [0, h, 0], d[a] / ln[a, None], float(min(ln[a].max(), 60.0))) < ln[a]
+    hit &= (s[a] > 8.0) & (s[a] < s[-1] - 8.0)
+    if not hit.any():
+        return W
+    at = s[a[hit]]
+    t = np.arange(0, s[-1], 0.5)
+    X = np.c_[[np.interp(t, s, lane[:, c]) for c in range(3)]].T
+    X = X[np.abs(t[:, None] - at[None]).min(1) < LANE_ALONG]
+    kd = cKDTree(X)
+    c = W.mean(1)
+    near = kd.query(c)[0] < 3.0 + np.linalg.norm(W - c[:, None], axis=2).max(1)
+    P, src = _split(W[near], 1.0)
+    c = P.mean(1)
+    i = kd.query(c)[1]
+    go = (np.linalg.norm((c - X[i])[:, [0, 2]], axis=1) < LANE_HALF) & (np.abs(c[:, 1] - X[i, 1]) < 3.0)
+    if not go.any():
+        return W
+    cut = np.unique(src[go])
+    ids = np.where(near)[0]
+    keep = np.ones(len(W), bool)
+    keep[ids[cut]] = False
+    log(f"  walls: the pit lane runs through a wall at {', '.join(f'{x:.0f} m' for x in at[:4])}{' ...' if len(at) > 4 else ''} from its start: opened there")
+    return np.concatenate([W[keep], P[np.isin(src, cut) & ~go]])

@@ -1,5 +1,6 @@
 """Approved repairs: a finding's fix {"op": ..., ...} -> (label, changes) for one operation in the history. Nothing here runs
 by itself: the page calls it when you click a finding's Repair button."""
+import dataclasses
 import numpy as np
 
 from .. import geometry as G
@@ -252,6 +253,8 @@ def run(pr, fix):
         return f"Make {len(fix.get('ids') or [])} far-away surface object(s) apron", ch
     if op == "reread_textures":
         return reread_textures(pr)
+    if op == "turn_walls":
+        return turn_walls(pr)
     raise RepairError(f"no automatic repair for {op!r}")
 
 
@@ -306,3 +309,52 @@ def reread_textures(pr):
     ch.append({"doc": "settings", "path": ["nr2003_textures"], **({"old": se["nr2003_textures"]} if "nr2003_textures" in se else {}), "new": 2})
     return (f"Read the NR2003 textures again ({n} corrected" + (f", {failed} unreadable" if failed else "") + ")"), ch
 
+
+def wall_side(node):
+    """("seg012_w0_", "front" | "back", section) of a node that is one long side of an imported NR2003 wall, else None"""
+    import re
+    s = node.get("src") or {}
+    m = re.match(r"(seg\d+_w\d+_)(front|back)(\d*)$", str(s.get("ref") or "")) if s.get("kind") == "nr2003" else None
+    return m.groups() if m else None
+
+
+def turn_walls(pr):
+    """What the importer does since 1.0.11, done to the walls of a project imported before: the front of a wall looks to the right of the
+    lap direction and the back to the left (the two change places where they were swapped), and the back's picture is turned the
+    right way up. Meshes the user has changed stay as they are."""
+    first = (pr.source_doc("scene") or {}).get("nodes") or {}
+    pairs = {}
+    for nid, n in pr.scene["nodes"].items():
+        w = wall_side(n)
+        if w and n.get("mesh") and (nid not in first or first[nid].get("mesh") == n["mesh"]):
+            pairs.setdefault((w[0], w[2]), {})[w[1]] = nid
+    ch = []
+    for sides in pairs.values():
+        ms = {k: pr.store.mesh(pr.scene["nodes"][nid]["mesh"]) for k, nid in sides.items()}
+        if any(m.nverts < 4 or m.nverts % 2 for m in ms.values()):
+            continue
+        pos = {k: np.asarray(m.pos, np.float64) for k, m in ms.items()}
+        one = next(iter(pos.values()))
+        d = one[len(one) // 2 - 1] - one[0]                       # lower edge, start -> end, in the lap direction
+        left = np.array([d[2], 0.0, -d[0]])                       # up x d
+        if len(pos) == 2 and len(pos["front"]) == len(pos["back"]) and ((pos["front"] - pos["back"]).mean(0) @ left) > 0:
+            pos = {"front": pos["back"], "back": pos["front"]}
+        for k, m in ms.items():
+            nid, h = sides[k], m.nverts // 2
+            P, T = pos[k], np.asarray(m.idx, np.int64).reshape(-1, 3)
+            fn = np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]])
+            if (fn @ left).sum() * (1 if k == "back" else -1) < 0:
+                T, fn = T[:, [0, 2, 1]], -fn
+            N = np.zeros_like(P)
+            for q in range(3):
+                np.add.at(N, T[:, q], fn)
+            N /= np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-9)
+            uv = m.uv0 if m.uv0 is None or k == "front" else np.concatenate([m.uv0[h:], m.uv0[:h]])
+            ref = pr.store.put_mesh(dataclasses.replace(m, pos=P.astype(np.float32), idx=T.reshape(-1).astype(np.uint32),
+                                                        nrm=N.astype(np.float32), uv0=uv, tan=None))
+            old = pr.scene["nodes"][nid]["mesh"]
+            if ref != old:
+                ch.append({"doc": "scene", "path": ["nodes", nid, "mesh"], "old": old, "new": ref})
+    n = len(ch)
+    ch.append({"doc": "settings", "path": ["nr2003_walls"], "new": 1})
+    return f"Turn NR2003 wall pictures the right way up ({n} wall sides)", ch

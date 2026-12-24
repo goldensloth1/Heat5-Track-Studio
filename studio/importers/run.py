@@ -65,7 +65,7 @@ def import_nr2003(folder, project_folder, pid, log=print):
     scene, track, settings, report, d = convert_v1.convert(scratch, store, kind="nr2003", log=log)
     # read by the corrected reader: check X-08 goes by this note, not only by the version number (a build whose version.txt still
     # said 1.0.4 asked every new import to read its textures again)
-    settings = dict(settings or {}, nr2003_textures=2)
+    settings = dict(settings or {}, nr2003_textures=2, nr2003_walls=1)
     info = {"importer": "nr2003 (v1 reader + convert_v1)", "studio": __version__, "time": time.strftime("%Y-%m-%d %H:%M:%S"),
             "seconds": round(time.time() - t0, 1), "report": report, "files": source_files(folder)}
     pr = Project.create(project_folder, pid, d.get("name") or pid, source=d.get("source"), scene=scene, track=track,

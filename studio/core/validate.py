@@ -379,6 +379,28 @@ def x08(c):
     return [_f(_r("X-08"), what + f"; the track folder {src.get('path')} is gone", fix={"kind": "manual", "label": "import the track again"})]
 
 
+NR2003_WALLS_FIXED = (1, 0, 11)            # the first version that lays the pictures of NR2003 walls the right way up
+
+
+@rule("X-10", "NR2003 wall pictures upside down", "warn", "pre-build")
+def x10(c):
+    """Up to 1.0.10 the importer read the back of a wall like its front: every wall on the right of the track had its picture upside
+    down, and where the wall's body goes to the right the two sides were swapped. Put right from the project's own meshes."""
+    from . import repair as RP
+    if (c.header.get("source") or {}).get("kind") != "nr2003" or (c.settings or {}).get("nr2003_walls"):
+        return
+    try:
+        ver = (c.pr.source_doc("import") or {}).get("studio")
+    except Exception:
+        ver = None
+    if not ver or _ver(ver) >= NR2003_WALLS_FIXED:
+        return
+    n = sum(1 for x in c.scene["nodes"].values() if not x.get("deleted") and RP.wall_side(x))
+    if n:
+        return [_f(_r("X-10"), f"imported with Track Studio {ver}, which laid the pictures of walls, fences and tree lines on the right of the "
+                   "track upside down and mixed up the two sides of some", fix={"kind": "auto", "op": "turn_walls", "label": "turn the wall pictures the right way up"})]
+
+
 @rule("X-07", "Source track folder gone", "bad", "pre-build", blocks=True)
 def x07(c):
     src = c.header.get("source") or {}

@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.0.11
+
+Walls on NR2003 tracks, and AI pit stops. Open an NR2003 track you already have: the checks offer to put its walls right with one click. Then
+build it again. Checked in built tracks, a preview that draws like the game, and offline races, not yet in the game.
+
+- **Fixed: invisible walls on NR2003 tracks.** Along one side of the track the walls, fences and guardrails were solid but not drawn, on road
+  courses and ovals.
+- **Fixed: wall pictures upside down on NR2003 tracks.** Adverts, fences, guardrails and tree lines on the right of the track stood on their
+  heads, and some walls had their two sides swapped, so their adverts looked away from the track.
+- **Fixed: AI cars jamming on pit road** on most tracks. They used the pit lanes of the base track, which on many ported tracks ran into a wall.
+  A few tracks with a tight pit road can still jam (Magione, Monza 1966 junior).
+- **AI drivers now pit on tracks whose pit road is on the other side than the base track's,** such as short tracks with their pits outside.
+- Pit stalls that stood closer together than a car is long are laid out again.
+- Barriers, tyre stacks and grandstands near the track that were drawn but had no collision are solid now.
+- Narrow cracks between pieces of ground near the track are closed; a wheel over one found no ground.
+- Assetto Corsa: a layout that has no folder of its own (Long Beach 2024) finds its AI line and cameras; very finely modelled walls no longer
+  make a track too big to build (Coronado).
+
 ## 1.0.10
 
 Better looking tracks: trees, roads and grass. Build a track again to get the new look; import it again to also get Assetto Corsa's CSP trees.

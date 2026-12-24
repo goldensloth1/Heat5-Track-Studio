@@ -963,6 +963,26 @@ def no_pinch(lefts, rights, least=4.4, longest=80, deepest=1.5):
 
 # ------------------------------------------------------------------------------------------------ main
 def build(pr, did, out_dir, log=print):
+    """The racing data. Moving the pit lane further from the stalls than Heat 5 must have is a wish: where it leaves no place for something
+    that has to be there (Coronado: the pit entry wall), the build goes on with what it must have only."""
+    global STALL_WISH
+    try:
+        return _build_lanes(pr, did, out_dir, log)
+    except DataError as e:
+        if "pit" not in str(e) or STALL_WISH <= STALL_ROOM:
+            raise
+        first, wish = e, STALL_WISH
+    log("  pit lane: no room to move it further from the stalls: once more with the least Heat 5 needs")
+    STALL_WISH = STALL_ROOM
+    try:
+        return _build_lanes(pr, did, out_dir, log)
+    except DataError:
+        raise first from None
+    finally:
+        STALL_WISH = wish
+
+
+def _build_lanes(pr, did, out_dir, log=print):
     """The racing data; once more with gentler AI lanes when they make the pit lane count backwards: a quick sideways step of the centre
     line turns its normals, and a pit lane 30 m away then jumps back along the lap (Kentucky 2020)."""
     try:
@@ -1434,7 +1454,12 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True, step=STEP):
         lo_lim = sx + SF_START + 12.0
         kept = [x for x in ss if x >= lo_lim]
         ss = kept if len(kept) >= 2 else ss
-    if len(ss) >= n_st:
+    tight = len(ss) >= n_st and (ss[-1] - ss[-n_st]) / max(n_st - 1, 1) < STALL_PITCH - 0.3
+    if tight:
+        # filled up by the importer over the few garages the track has (Magione: 40 stalls 3.5 m apart, cars are 5.2 m): laid out again
+        log(f"  pit stalls: the {n_st} stalls stand {(ss[-1] - ss[-n_st]) / max(n_st - 1, 1):.1f} m apart, too close for cars to get in and out: "
+            "laid out again round the same place")
+    if len(ss) >= n_st and not tight:
         # the n_st stalls nearest the exit (the ones a full field uses), editor spacing kept
         chosen = ss[-n_st:]
     else:
@@ -1446,7 +1471,7 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True, step=STEP):
                           np.searchsorted(s_pl, (a_ + b_) / 2)) if ss else None
         if zone:
             def extent(lo, hi):                       # (first station, last station, how many) the fill below gives between lo and hi
-                sp, n = max(float(np.clip(bsp, 6.0, 7.0)), (b_ - a_) / max(n_st - 1, 1)), n_st
+                sp, n = max(float(np.clip(bsp, STALL_PITCH, 8.0)), (b_ - a_) / max(n_st - 1, 1)), n_st
                 if sp * (n_st - 1) > hi - lo:
                     sp = (hi - lo) / max(n_st - 1, 1)
                 if sp < min_gap:
@@ -1460,7 +1485,7 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True, step=STEP):
                 log(f"  pit stalls: kept to the {z_hi - z_lo:.0f} m of pit road that is off the racing surface ({z_lo:.0f} .. {z_hi:.0f} m "
                     f"of the {s_pl[-1]:.0f} m lane): filled over {f0:.0f} .. {f1:.0f} m they would stand on the track")
                 lo_lim, hi_lim = z_lo, z_hi
-        spacing = max(float(np.clip(bsp, 6.0, 7.0)), (b_ - a_) / max(n_st - 1, 1))
+        spacing = max(float(np.clip(bsp, STALL_PITCH, 8.0)), (b_ - a_) / max(n_st - 1, 1))
         span = spacing * (n_st - 1)
         if span > hi_lim - lo_lim:
             spacing = (hi_lim - lo_lim) / max(n_st - 1, 1)
@@ -1605,20 +1630,28 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True, step=STEP):
     s_first, s_last = chosen[0], chosen[-1]
     # PitLine1 zig-zag every 2 m: lane +- 3.5 m, stall side widened to the car spot in the stall zone
     pitz = []
+    ew = {sg: pit_edge(PL, PLv, sg, col["wall_v"], col["wall_t"]) for sg in (side, -side)}      # how far the lane may reach on each side
+    n_in = 0
     for j in range(0, len(PL), 2):
         c = PL[j].copy()
         Lp = PLv[j]
         sv = s_pl[j]
         wz = float(np.clip(1 - max(0.0, s_first - 20 - sv, sv - (s_last + 20)) / 20.0, 0, 1))
         stall_side = max(3.5, wz * (car_lat + 0.5)) if wz > 0 else 3.5
+        out_side = min(3.4, ew[-side][j])
+        n_in += out_side < 3.3 or ew[side][j] < stall_side - 0.1
+        stall_side = min(stall_side, ew[side][j])
         sp_ = c + Lp * side * stall_side
-        op_ = c - Lp * side * 3.4
+        op_ = c - Lp * side * out_side
         for q in (sp_, op_):
             h = hgt(g_all, q, c[1] + 1.5)
             if h is not None:
                 q[1] = h
         lp_, rp_ = (sp_, op_) if side > 0 else (op_, sp_)
         pitz += [lp_, rp_] if fx.get("pit_first_left") else [rp_, lp_]
+    if n_in:
+        log(f"  pit lane: its edges reached past a wall over {n_in * 2} m, brought in (the AI drove against the wall two and three wide, and "
+            "nobody got to the stalls)")
     PZ = np.array(pitz)
     PMp = (PZ[0::2] + PZ[1::2]) / 2
 
@@ -1886,10 +1919,8 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True, step=STEP):
     # edge of the track (physimpl FUN_18000e990), and the stalls are taken to be on that side of the lane too (FUN_18003e230)
     ai_side = pit_ai_side(Mc, PL, near(PL, np.array(stalls[len(stalls) // 2]["position"])), fx.get("pit_side"))
     if ai_side:
-        log(f"  pit road: it is on the {ai_side[0]} of the track, and Heat 5's AI drivers look for it on the {ai_side[1]} here, as on "
-            f"{fx['display']} (the base's own AI). They may not find the pit entry: on three short tracks with the pits outside the "
-            "track, tried with Heat 5's own physics outside the game, they stopped at the wall by the entry for about 20 s and drove "
-            "on without a pit stop")
+        log(f"  pit road: it is on the {ai_side[0]} of the track and on {fx['display']} on the {ai_side[1]}: the mod tells Heat 5's AI drivers "
+            "to look for it here (aitune.pit_lines)")
     dmax = max(float(np.min(np.linalg.norm((PMp - np.array(s_["position"]))[:, [0, 2]], axis=1))) for s_ in stalls)
     if dmax > 18.0:
         raise DataError(f"a pit stall is {dmax:.0f} m from the pit lane (Heat 5 limit ~20 m): move the stalls closer (Pit road step)")
@@ -1991,6 +2022,10 @@ def shape_offsets(R, Lv, lefts, rights, tune):
 
 
 STALL_ROOM = 6.0         # m from the lane to the first wall on the stall side: stall point = 4 m past a car that stands 1.5 m off the lane
+STALL_WISH = 8.6         # m there, so that a car being served leaves the lane free for the others (Heat 5's own: 6.4 m at the least, 9 - 11 m
+#                          mostly): the lane moves away from the stalls as far as the other side allows
+STALL_PITCH = 6.2        # m between two stalls at the least (a car is 5.2 m). Heat 5's own have 7.1 - 14 m, but wider ones make the row longer, and
+#                          one that reaches back into the pit entry's bend put the AI's lanes into the wall there (Imola: 7.0 jammed)
 
 
 def room_for_stalls(PL, PLv, side, k0, k1, wall_v, wall_t, ends=45):
@@ -2007,7 +2042,7 @@ def room_for_stalls(PL, PLv, side, k0, k1, wall_v, wall_t, ends=45):
     in_, out = (np.min([solid.first(q + np.array([0, h, 0]), s * d, 30.0) for h in (0.35, 0.8)], axis=0) for s in (1.0, -1.0))
     in_, out = (np.where(np.isfinite(v), v, 30.0) for v in (in_, out))
     want = np.zeros(len(PL))
-    want[a:b] = np.clip(np.minimum(STALL_ROOM - in_, out - 1.7), 0.0, 5.0)
+    want[a:b] = np.clip(np.minimum(STALL_WISH - in_, out - 1.7), 0.0, 5.0)
     want = gaussian_filter1d(maximum_filter1d(want, 25), 10, mode="nearest")
     cap = np.full(len(PL), 5.0)
     cap[a:b] = np.maximum(out - 1.5, 0.0)
@@ -2015,6 +2050,23 @@ def room_for_stalls(PL, PLv, side, k0, k1, wall_v, wall_t, ends=45):
     x = np.arange(len(PL))
     want *= np.clip(np.minimum(x, len(PL) - 1 - x) / ends, 0, 1)          # the lane still leaves and joins the track where it did
     return PL - PLv * side * want[:, None], float(want.max())
+
+
+PIT_EDGE_WALLS = 1.0
+
+
+def pit_edge(PL, PLv, sg, wall_v, wall_t, least=1.6, most=12.0):
+    """How far (m) the pit lane may reach to one side at every point of the 1 m lane: to the first wall there. On Heat 5's own tracks the
+    lane's edge ends at the wall (0.6 m past it at the very most); the AI takes everything between the edges for free road."""
+    from scipy.ndimage import gaussian_filter1d, minimum_filter1d
+    from . import reach
+    if not len(wall_t) or not PIT_EDGE_WALLS:
+        return np.full(len(PL), most)
+    solid = reach.Walls(wall_v, wall_t)
+    d = np.min([solid.first(PL + np.array([0, h, 0]), PLv * sg, most + 1.0) for h in (0.35, 0.8)], axis=0)
+    d = np.minimum(np.where(np.isfinite(d), d, most), most)
+    lo = minimum_filter1d(d, 7, mode="nearest")
+    return np.maximum(np.minimum(gaussian_filter1d(lo, 4, mode="nearest"), lo), least)
 
 
 def one_way_lane(PL, Mc, chw, stalls, step=4.0, spare=40):

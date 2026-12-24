@@ -1284,6 +1284,11 @@ def _patch(cl, seg, ts, s_func, z_func, corners_uv, uv_order, tuv=None):
 # (outer or top, end), (same, start).  u runs along the track: u difference / length = 1 / (scale x picture width) on every
 # wall of seven tracks.  (Until 1.0.3 fronts and backs were read a quarter turn off, which smeared walls and fences.)
 _F_UV_ORDER = [(0, 0), (0, 1), (1, 1), (1, 0)]
+# The back of a wall starts at its top.  Every front of 14 tracks stores the picture's lower edge first with u rising along the lap,
+# every back its upper edge first with u falling: both upright and readable for who looks at them (the front looks right, the back
+# left; walls with one picture only show which: hay bales left of the track have a front, right of it a back).  Until 1.0.10 backs
+# were read like fronts, so the pictures of every wall on the right of the track stood upside down.
+_BACK_UV_ORDER = [(1, 0), (1, 1), (0, 1), (0, 0)]
 
 
 def _fix_winding_up(P, I):
@@ -1404,9 +1409,11 @@ def _wall_meshes(cl, s, ts, j, w, stats=None):
         tag = "" if ns == 1 else str(li)
         cuv = _corner_uv(tc, stats)
         if name in ("front", "back"):
-            outer = name == "back"
+            # the front always looks to the right of the lap direction and the back to the left, whichever way the wall's body goes
+            outer = (name == "back") == (side > 0)
             P, UV, I, _ = _patch(cl, s, st, lambda t, sd, o=outer: lat(t, o),
-                                 lambda t, sd, o=outer: ground(t, lat(t, o)) + (hgt(t) if sd else 0.0), cuv, _F_UV_ORDER, tuv)
+                                 lambda t, sd, o=outer: ground(t, lat(t, o)) + (hgt(t) if sd else 0.0), cuv,
+                                 _F_UV_ORDER if name == "front" else _BACK_UV_ORDER, tuv)
         elif name == "top":
             P, UV, I, _ = _patch(cl, s, st, lambda t, sd: lat(t, sd == 1),
                                  lambda t, sd: ground(t, lat(t, sd == 1)) + hgt(t), cuv, _F_UV_ORDER, tuv)
@@ -1425,6 +1432,21 @@ def _wall_meshes(cl, s, ts, j, w, stats=None):
             UV = None
             if cuv is not None:
                 UV = np.array([cuv[0], cuv[1], cuv[3], cuv[2]])
+        # every face looks away from the wall's body: the front to the right, the back to the left (until 1.0.10 both looked the same way,
+        # so along one side of the track the walls were solid but could not be seen: games draw a face from its front only)
+        I = np.asarray(I, np.int64).reshape(-1, 3)
+        h = float(cl._seg_point(s, np.array([(a + b) / 2 * seglen]))[2][0])
+        along, left = np.array([math.cos(h), math.sin(h), 0.0]), np.array([-math.sin(h), math.cos(h), 0.0])
+        want = {"front": -left, "back": left, "top": np.array([0.0, 0.0, 1.0]), "start": -along, "end": along}[name]
+        fn = np.cross(P[I[:, 1]] - P[I[:, 0]], P[I[:, 2]] - P[I[:, 0]])
+        if (fn @ want).sum() < 0:
+            I = I[:, [0, 2, 1]]
+        P, UV = np.asarray(P, np.float64), None if UV is None else np.asarray(UV, np.float64)
+        if name in ("front", "back") and faces[fi + (2 if name == "front" else -2)][0] is None:
+            # only one of the two has a picture: it is seen from both sides, as the wall is solid from both
+            I = np.concatenate([I, I[:, [0, 2, 1]] + len(P)])
+            P = np.concatenate([P, P])
+            UV = None if UV is None else np.concatenate([UV, UV])
         out.append(dict(name=f"seg{s['index']:03d}_w{j}_{name}{tag}", segment=s["index"],
                         wall_type="fence" if fence else "wall", face=name, texture=_tex_name(app),
                         positions=P.astype(np.float32), uvs=None if UV is None else UV.astype(np.float32),

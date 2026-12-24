@@ -457,6 +457,7 @@ def build(pr, out_dir, log=print):
     lift_dark(groups, materials, None, d, col, y_off, tw, log)
     lift_dark(groups, materials, ground, d, col, y_off, tw, log)
     coarse_grain(groups, materials, ground, d, col, y_off, tw, log)
+    seen_from_the_track(groups, materials, d, col, y_off, log)
     meshes = []
     for key, parts in groups.items():
         mm = materials[key]
@@ -631,6 +632,81 @@ def lifted(make, g):
         a[..., :3] = lin_to_srgb(np.clip(ln * (1 - grey) + (ln @ LUM)[..., None] * grey, 0, 1))
         return a
     return f
+
+
+def seen_from_the_track(groups, materials, d, col, y_off, log, reach=45.0, near=0.9):
+    """Every wall a car can hit must be seen from the car. Heat 5 draws a face from its front only, while the walls are solid from both
+    sides: a barrier whose drawn faces all look away from the track is an invisible wall (every NR2003 track imported until 1.0.10 had
+    them along one side; some AC tracks have a few). Such faces get a second one that looks the other way.
+    Only upright faces near the racing line or the pit lane that lie on a solid wall, and only where no face there looks at the track."""
+    from scipy.spatial import cKDTree
+    way = [to_h5(np.asarray(q, np.float64)[:, :3], y_off) for q in ((d.get("line") or {}).get("points") or [], (d.get("pit") or {}).get("lane") or [])
+           if len(q) > 2]
+    WV, WT = np.asarray(col.get("wall_v", ()), np.float64).reshape(-1, 3), np.asarray(col.get("wall_t", ()), np.int64).reshape(-1, 3)
+    if not way or not len(WT):
+        return 0
+    from .walls import _split
+    way = np.concatenate(way)
+    line = cKDTree(way[:, [0, 2]])
+    W = WV[WT]
+    W = W[line.query(W.mean(1)[:, [0, 2]])[0] < reach + 10]
+    if not len(W):
+        return 0
+    solid = cKDTree(_split(W, 1.0)[0].mean(1))
+    todo, C, N, back, S = [], [], [], [], []
+    for key, parts in groups.items():
+        mm = materials[key]
+        if mm.get("matt") and mm["kind"].startswith("cutout"):                  # leaves and grass
+            continue
+        both = mm.get("both_sides") or (mm["kind"] in ("cutout", "cutout_detail") and (d["materials"].get(key.split("|")[0]) or {}).get("two_sided", True))
+        for part in parts:
+            P, T = np.asarray(part[0], np.float64), np.asarray(part[3])
+            if not len(T):
+                continue
+            t = P[T]
+            t_ = np.where(line.query(t.mean(1)[:, [0, 2]])[0] < reach + np.linalg.norm(t - t.mean(1, keepdims=True), axis=2).max(1))[0]
+            n = np.cross(t[t_, 1] - t[t_, 0], t[t_, 2] - t[t_, 0])
+            ln = np.linalg.norm(n, axis=1)
+            ok = (ln > 1e-6) & (np.abs(n[:, 1]) < 0.7 * ln)
+            t_, n = t_[ok], n[ok] / ln[ok, None]
+            if not len(t_):
+                continue
+            q, src = _split(t[t_], 1.0)                                         # looked at piece by piece: faces can be 100 m long
+            C.append(q.mean(1)); N.append(n[src]); back.append(np.full(len(q), bool(both)))
+            S.append(np.stack([np.full(len(q), len(todo)), t_[src]], 1)); todo.append((key, part))
+    if not C:
+        return 0
+    C, N, back, S = np.concatenate(C), np.concatenate(N), np.concatenate(back), np.concatenate(S)
+    hit = solid.query(C, distance_upper_bound=near)[0] < near
+    C, N, back, S = C[hit], N[hit], back[hit], S[hit]
+    if not len(C):
+        return 0
+    # is there track behind the face (the side it can't be seen from)?
+    far, j = line.query((C - N * 12.0)[:, [0, 2]])
+    v = way[j] - C
+    v[:, 1] = 0.0
+    far = np.linalg.norm(v, axis=1)
+    behind = (far < reach) & (np.einsum("ij,ij->i", v, N) < -0.15 * far) & ~back
+    if not behind.any():
+        return 0
+    # ... and nothing drawn right there that looks that way
+    k = np.where(behind)[0]
+    all_ = cKDTree(C)
+    lone = np.ones(len(k), bool)
+    for a in range(0, len(k), 20000):
+        for i, q in enumerate(all_.query_ball_point(C[k[a:a + 20000]], near)):
+            c = k[a + i]
+            lone[a + i] = not (back[q] | (N[q] @ N[c] < -0.3)).any()
+    add = np.unique(S[k[lone]], axis=0)
+    for i in np.unique(add[:, 0]):
+        key, part = todo[int(i)]
+        P, Nr, U, T = part[:4]
+        t = np.asarray(T)[add[add[:, 0] == i, 1]]
+        u_, inv = np.unique(t.ravel(), return_inverse=True)
+        groups[key].append((np.asarray(P)[u_], -np.asarray(Nr)[u_], np.asarray(U)[u_], inv.reshape(-1, 3)[:, [0, 2, 1]], *part[4:]))
+    if len(add):
+        log(f"  walls: {len(add)} faces a car could hit but not see (they only showed from behind) are drawn from the track side too")
+    return len(add)
 
 
 def lift_dark(groups, materials, ground, d, col, y_off, tw, log):

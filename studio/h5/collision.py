@@ -39,6 +39,13 @@ def classify(surf):
     return "apron"
 
 
+def _leaves(pr, o):
+    """drawn with a tree or grass shader: no barrier a driver would see"""
+    m = (pr.d["meshes"].get(o.get("mesh")) or {}).get("material") if isinstance(pr.d.get("meshes"), dict) else None
+    sh = str(((pr.d.get("materials") or {}).get(m) or {}).get("shader") or "").lower()
+    return "tree" in sh or "grass" in sh
+
+
 STRAY_DY = 40.0      # drivable physics this far below / above the whole racing line is a leftover (Long Beach: a road 585 m underground);
                      # anything inside that height band stays, however far away (Brands' GP loop around the Indy layout)
 
@@ -111,19 +118,26 @@ def face_up(V, T):
 def build(pr, out_dir, log=print):
     from scipy.spatial import cKDTree
     band = _line_tree(pr)
-    pieces, stray = [], {}
+    from . import solid
+    pieces, stray, drawn, bars = [], {}, [], []
     # settings.terrain_fill = False: the source's physics covers every reachable place (rFactor 2 / NASCAR 21 GMTs), no visual fill
     fill = pr.d.get("settings", {}).get("terrain_fill", True) is not False
     for o in pr.d["objects"]:
         if o.get("deleted"):
             continue
         cls = classify(pr.d["surfaces"].get(o["physics"])) if o.get("physics") else None
-        if cls is None and (not o.get("render", True) or not fill):
+        if cls is None and not o.get("render", True):
             continue
         p, idx, _, _ = pr.object_world(o)
         if not len(idx):
             continue
         P = p[idx]
+        if o.get("render", True) and not _leaves(pr, o):
+            drawn.append(P)
+            if cls is None and solid.is_barrier(o.get("name"), (pr.d["meshes"].get(o["mesh"]) or {}).get("material")):
+                bars.append(P)
+        if cls is None and not fill:
+            continue
         if cls is not None:
             far = stray_mask(P, band)
             if far.any():
@@ -168,6 +182,10 @@ def build(pr, out_dir, log=print):
             if not flat.any():
                 continue
             P = P[flat]
+            # one sheet of infield can be a kilometre wide: its middle says nothing about the hole beside the road (Indianapolis)
+            big = np.linalg.norm(P - np.roll(P, -1, axis=1), axis=2).max(1) > 12.0
+            if big.any():
+                P = np.concatenate([P[~big], _near_pieces(P[big], tree, 60.0)])
             c = P.mean(1)
             d, j = tree.query(c[:, [0, 2]])
             dy = c[:, 1] - line[j, 1]
@@ -195,21 +213,44 @@ def build(pr, out_dir, log=print):
         if len(high):
             sets["wall"].append(high)
     _clear_overhead(pr, sets, y_off, log)
-    if sets["wall"]:
+    add = np.zeros((0, 3, 3))
+    if bars:
+        lane, stalls = (((pr.d.get("pit") or {}).get(k)) or [] for k in ("lane", "stalls"))
+        have = [np.concatenate(sets[k]) for k in GROUND_SETS if sets[k]]
+        add = solid.blocks(to_h5(np.concatenate(bars), y_off), np.concatenate(have) if have else None, line,
+                           to_h5(np.asarray(lane, np.float64), y_off) if len(lane) > 3 else [],
+                           to_h5(np.asarray([q["p"] for q in stalls], np.float64), y_off) if stalls else [], log)
+    if sets["wall"] or len(add):
         from . import walls
         ground = [np.concatenate(sets[k]) for k in GROUND_SETS if sets[k]]
         ground = np.concatenate(ground) if ground else None
-        W = walls.buried(walls.no_tufts(np.concatenate(sets["wall"]), ground, log), ground, line, log)
-        sets["wall"] = [walls.clean(walls.not_loose(W, line, log), log)]           # both sides, no flat tops
+        lane = ((pr.d.get("pit") or {}).get("lane")) or []
+        ways = np.concatenate([line, to_h5(np.asarray(lane, np.float64), y_off)]) if len(lane) > 3 else line
+        W = np.concatenate(sets["wall"]) if sets["wall"] else np.zeros((0, 3, 3))
+        if len(W):
+            W = walls.not_loose(walls.buried(walls.no_tufts(W, ground, log), ground, line, log), line, log)
+            W = walls.unseen(W, to_h5(np.concatenate(drawn), y_off) if drawn else [], ground, ways, log)
+        if len(add):
+            W = np.concatenate([W, walls.not_loose(add, line, log)])
+        sets["wall"] = [walls.clean(W, log)]           # both sides, no flat tops
+        if len(lane) > 3:
+            sets["wall"] = [walls.open_lane(sets["wall"][0], to_h5(np.asarray(lane, np.float64), y_off), log)]
         pit = pr.d.get("pit") or (pr.d.get("track") or {}).get("pit") or {}
         if len(pit.get("lane") or []) > 3 and len(pit.get("stalls") or []) > 3:
             sets["wall"] = [walls.open_pit_counter(sets["wall"][0], to_h5(np.asarray(pit["lane"], np.float64), y_off),
                                                    to_h5(np.asarray([s["p"] for s in pit["stalls"]], np.float64), y_off), log)]
+    from . import seal
+    have = [np.concatenate(sets[k]) for k in GROUND_SETS if sets[k]]
+    lane = ((pr.d.get("pit") or {}).get("lane")) or []
+    ways = np.concatenate([line, to_h5(np.asarray(lane, np.float64), y_off)]) if len(lane) > 3 else line
+    if have:
+        sets["apron"].append(seal.strips(np.concatenate(have), ways, log))
     out = {}
     for k, lst in sets.items():
         P = np.concatenate([x for x in lst if len(x)]) if any(len(x) for x in lst) else np.zeros((0, 3, 3))
         out[k + "_v"], out[k + "_t"] = _weld(P) if k == "wall" else face_up(*_weld(P))
         log(f"  collision {k}: {len(out[k + '_v'])} verts, {len(out[k + '_t'])} tris")
+    slim(out, ways, log)
     if not len(out["road_t"]):
         raise RuntimeError("no racing-surface collision: give the road meshes the 'Racing surface' type (Surfaces step)")
     ground_y = np.concatenate([out[k + "_v"][:, 1] for k in ("road", "apron") if len(out[k + "_v"])])
@@ -229,6 +270,58 @@ def build(pr, out_dir, log=print):
     json.dump(meta, open(os.path.join(out_dir, "collision.json"), "w"), indent=1)
     log(f"  y offset {y_off:+.1f} m, visual-terrain grass {n_fill} tris, catch plane y {ymin:.1f}")
     return meta
+
+
+SLIM_FROM, SLIM_NEAR, SLIM_WALL = 480000, 18.0, 60.0      # verts of road + walls; m from the racing line / pit lane
+
+
+def slim(out, ways, log=print, most=SLIM_FROM):
+    """Very detailed road and wall meshes made lighter away from the track, so that they fit a base track (Coronado: 670,000 + 390,000
+    vertices, 21 colliders; the roomiest base has 13). Nothing within SLIM_NEAR of the racing line or the pit lane changes; walls
+    further than SLIM_WALL away go; the ground between is joined over growing cells."""
+    from scipy.spatial import cKDTree
+    drive = ("road", "berm", "apron")
+    total = lambda: sum(len(out[k + "_v"]) for k in drive + ("wall",))
+    n0 = total()
+    if n0 <= most or len(ways) < 4:
+        return
+    tree = cKDTree(np.asarray(ways)[:, [0, 2]])
+
+    def put(k, V, T):
+        used, T = np.unique(T, return_inverse=True)
+        out[k + "_v"], out[k + "_t"] = V[used].astype(np.float32), T.reshape(-1, 3).astype(np.int32)
+    V, T = out["wall_v"], out["wall_t"]
+    if len(T):
+        P = V[T]
+        r = np.linalg.norm(P - P.mean(1, keepdims=True), axis=2).max(1)
+        put("wall", V, T[tree.query(P.mean(1)[:, [0, 2]])[0] < SLIM_WALL + r])
+    src = {k: (out[k + "_v"], out[k + "_t"]) for k in drive + ("wall",)}
+    cell = 0.0
+    for cell in (0.5, 1.0, 1.5, 2.0, 3.0):
+        if total() <= most:
+            break
+        for k in src:
+            V, T = src[k]
+            if not len(T):
+                continue
+            far = tree.query(V[:, [0, 2]])[0] > SLIM_NEAR
+            size = min(cell, 0.6) if k == "wall" else cell                # walls keep their shape: only their small detail is joined
+            key = np.where(far[:, None], np.floor(V / size).astype(np.int64), np.c_[np.arange(len(V)), np.full((len(V), 2), 2 ** 40)])
+            _, inv, cnt = np.unique(key, axis=0, return_inverse=True, return_counts=True)
+            inv = inv.ravel()
+            N = np.stack([np.bincount(inv, V[:, a].astype(np.float64)) for a in range(3)], 1) / cnt[:, None]
+            N = N.astype(np.float32)
+            U = inv[T]
+            U = U[(U[:, 0] != U[:, 1]) & (U[:, 1] != U[:, 2]) & (U[:, 0] != U[:, 2])]
+            if k == "wall":                                                # solid from both sides: both windings stay
+                a = U.argmin(1)
+                U = U[np.unique(np.stack([U[np.arange(len(U)), (a + j) % 3] for j in range(3)], 1), axis=0, return_index=True)[1]]
+                put(k, N, U)
+                continue
+            U = U[np.unique(np.sort(U, 1), axis=0, return_index=True)[1]]
+            put(k, *face_up(N, U.astype(np.int32)))
+    log(f"  collision: road and walls lighter away from the track, {n0} -> {total()} verts (cells up to {cell:g} m from {SLIM_NEAR:g} m off "
+        "the racing line and pit lane on; nothing nearer changed)")
 
 
 def shrink_grass(out_dir, max_verts, log=print):
@@ -275,6 +368,19 @@ CROSS_GAP = 2.5         # a pass of the lap this far or more below a piece of ro
 WALL_CLEAR = 1.8        # a wall piece whose lowest point is this high over the road below it hangs over the cars
 
 
+def _near_pieces(P, tree, reach, most=6.0):
+    """Large triangles cut to pieces no longer than most, only where they are within reach of the line"""
+    from .walls import _split
+    for size in (400.0, 100.0, 25.0, most):
+        P = _split(P, size)[0]
+        c = P.mean(1)
+        r = np.linalg.norm(P - c[:, None], axis=2).max(1)
+        P = P[tree.query(c[:, [0, 2]])[0] < reach + r]
+        if not len(P):
+            break
+    return P
+
+
 def _clear_overhead(pr, sets, y_off, log=print):
     """Takes out collision over the drivable road (road / kerbs / apron under it): ground pieces >= OVER_GAP above it (bridge decks,
     roofs, banners marked as ground) and wall pieces that don't come down to within WALL_CLEAR of it (banners, gantries, bridge
@@ -293,7 +399,17 @@ def _clear_overhead(pr, sets, y_off, log=print):
     g = Ground([(D.reshape(-1, 3), np.arange(len(D) * 3).reshape(-1, 3))], cell=4.0)
     tree = cKDTree(L[:, [0, 2]])
     multi = bool((pr.d.get("settings") or {}).get("h5_multilevel"))
-    removed, kept_cross, gap_cross = {}, 0, 0
+    from .walls import _split
+    removed, kept_cross, gap_cross, cut = {}, 0, 0, 0
+    whole = []
+
+    def beneath(c):
+        """any ground 1.5 - 12 m below c"""
+        if not whole:
+            A = np.concatenate([np.concatenate(sets[x]) for x in GROUND_SETS if sets[x]])
+            whole.append(Ground([(A.reshape(-1, 3), np.arange(len(A) * 3).reshape(-1, 3))], cell=4.0))
+        h = whole[0].height(c[0], c[2], c[1] - OVER_GAP - 3.0)
+        return h is not None and c[1] - 12.0 < h <= c[1] - OVER_GAP
 
     def under(c):
         """height of drivable ground at least OVER_GAP below c (None if none)"""
@@ -335,7 +451,7 @@ def _clear_overhead(pr, sets, y_off, log=print):
         cand = np.where((d < 40.0) & (P[..., 1].max(1) > L[j, 1] + 1.0))[0]
         if not len(cand):
             continue
-        drop = np.zeros(len(P), bool)
+        drop, parts = np.zeros(len(P), bool), []
         for i in cand:
             if k == "wall":
                 lo = float(P[i, :, 1].min())
@@ -352,9 +468,19 @@ def _clear_overhead(pr, sets, y_off, log=print):
                         continue
                 drop[i] = True
             else:
-                over = [q for q in spots(P[i]) if under(q) is not None]
+                at = spots(P[i])
+                over = [q for q in at if under(q) is not None]
                 if not over:
                     continue
+                level = lambda: any(abs(L[q, 1] - P[i, :, 1].mean()) < 2.0 for q in tree.query_ball_point(c[i][[0, 2]], 30.0))
+                if k in ("grass", "sand") and len(over) < 0.5 * len(at) and level():
+                    # a verge whose far edge juts out over a lower road (Laguna Seca: a sand strip 30 m wide, gone as a whole): only
+                    # what has other ground close below it goes. A footbridge is no verge: no line runs at its height
+                    q = _split(P[i][None], 3.0)[0]
+                    rest = q[[not any(beneath(x) for x in (t.mean(0), *t)) for t in q]]
+                    if len(rest):
+                        parts.append(rest)
+                        cut += 1
                 # every pass of the line there, not the nearest one from above (where a lap crosses itself the lower road can be the
                 # nearer one)
                 if k in ("road", "berm", "apron"):
@@ -376,7 +502,9 @@ def _clear_overhead(pr, sets, y_off, log=print):
                 drop[i] = True
         if drop.any():
             removed[k] = int(drop.sum())
-            sets[k] = [P[~drop]]
+            sets[k] = [np.concatenate([P[~drop]] + parts)]
+    if cut:
+        log(f"  over the road: {cut} pieces of verge only hang over a lower road with one edge; only that edge was taken out")
     if removed:
         log("  over the road (bridges, banners, gantries): took out " + ", ".join(f"{v} {k}" for k, v in removed.items())
             + " collision triangles, so cars can't be thrown up or flipped there")

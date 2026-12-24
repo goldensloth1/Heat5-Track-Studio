@@ -71,6 +71,22 @@ def slot_lines(d, did):
     return out
 
 
+# How the AI uses the pit lane, the same on every ported track.  Heat 5 lays its AI's lanes out from the stalls (3.8 m, then every 3.2 m,
+# all moved by pit_offset1) without looking at the lane's edges or walls, and each base has numbers made for its own pit road: Road
+# America, Watkins Glen, Mid-Ohio and Dover push the lanes 2 m further from the stalls, which on a narrower ported pit road is into
+# the wall (the first car stood there and the whole field behind it).  These are the Indianapolis road course's: two lanes, no offset.
+PIT_LANES = dict(pitlane_cnt1=1, pit_offset1=0, force_lane1_entry=-1000000, pit_turnin=1.5, pit_lane2_max_nlon=0, pit_lane3_max_nlon=0)
+
+
+def pit_lines(checks, did):
+    """-> [(field, value)] for slot.txt: the pit lanes, and the side of the track pit road is on where the base has it on the other."""
+    out = list(PIT_LANES.items())
+    side = base_values(did).get("pit_side")
+    if (checks or {}).get("pit_ai_other_side") and side:
+        out.append(("pit_side", -int(side)))
+    return out
+
+
 def loader_has_trackai(dll):
     """Does this H5TrackLoader.dll apply slot.txt ai.* lines? (its TrackAI log text is in the user-string heap)"""
     try:
@@ -89,7 +105,7 @@ def describe(d, did):
                 slot=[f"ai.{k} = {v}" for k, v in lines])
 
 
-_NAME = re.compile(r"^[a-z_]+$")
+_NAME = re.compile(r"^[a-z_0-9]+$")
 
 
 def check_lines(lines):
