@@ -194,8 +194,15 @@ class Model:
         self.prof, self.cen = gaussian_filter(prof, 0.8, mode="nearest"), cen
         self._bark(pic, solid)
         self._crown(pic, solid, rng)
-        self.sheet = self._sheet(pic)
+        # kept as the bytes the file gets, without the pieces it was made of: as floats 17 kinds of tree held more than 5 GB (Zolder 2017)
+        self._bytes = (np.clip(self._sheet(pic), 0, 1) * 255 + 0.5).astype(np.uint8)
+        del self.bark, self.cells
         self.seed = seed
+
+    @property
+    def sheet(self):
+        """the texture (h, w, 4) in 0..1"""
+        return self._bytes.astype(np.float32) / 255
 
     def _bark(self, pic, solid):
         """the trunk's half width (of the tree's width) and its bark, from the rows below the crown (else the lowest rows)"""

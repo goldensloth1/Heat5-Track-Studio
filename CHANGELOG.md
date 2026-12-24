@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.0.12
+
+Fix buttons, pit stalls and pit roads, missing barriers, and much less memory for big tracks. Build a track again to get the fixes. Checked in
+built tracks and offline races, not yet in the game.
+
+- **Fixed: a warning stayed after you pressed Fix.** The fix was made, but the page didn't run that check again. Warnings now also update after
+  every edit and undo. Warnings the studio can't put right by itself say what to do.
+- **Better pit stalls.** Every stall is tested: ground under the car, nothing above it, no wall at the car or in its way out. Stalls that fail are
+  moved or left out, and all stalls stand in one row on one side of pit road. A track with little room can get fewer stalls, and then has a
+  smaller field.
+- **AI pit stops work on more tracks.** Pit road is laid out for the line Heat 5's AI drives past the stalls, clear of the far wall, and a pit
+  entry that goes straight past a chicane is kept. Pit roads with a tight hairpin can still jam (Magione); the build log warns about them.
+- **Fixed: barriers you could drive through,** such as a rail that crosses the start line, or a rail that stood behind an invisible wall.
+- **Fixed: a build could use up all the memory and freeze the PC.** The studio now has a memory limit: a step that needs too much stops with a
+  message, or goes on more slowly. Some tracks need far less memory (Zolder 2017: over 9 GB before, under 4 GB now).
+- **Very long tracks build,** such as Le Mans. Collision away from the road is made simpler to fit what Heat 5 can hold.
+- **Assetto Corsa tracks without an AI line** get one made along the road. Import the track again for this, and look at the line before you
+  build. It can go wrong where the track crosses over itself.
+
 ## 1.0.11
 
 Walls on NR2003 tracks, and AI pit stops. Open an NR2003 track you already have: the checks offer to put its walls right with one click. Then

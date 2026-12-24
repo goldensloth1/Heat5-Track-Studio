@@ -275,24 +275,30 @@ def _firsts(x):
     return np.unique((c[:, 0] * n[1] + c[:, 1]) * n[2] + c[:, 2], return_index=True)[1]
 
 
-def points_on(P, step=0.35):
-    """points all over triangles, step apart, one per 0.3 m cell"""
+def points_on(P, step=0.35, pieces=None, keep=None):
+    """points all over triangles, step apart, one per 0.3 m cell. pieces(triangles) -> which are of use, keep(points) -> which are: a
+    drawn card 10 km long (a backdrop, the side of a sky box) is cut in 32,768 pieces of 3,321 points, 2.4 GB, when a part of it comes
+    within reach of the track; with these only that part is ever made."""
     if not len(P):
         return np.zeros((0, 3))
     P = _split(P, 20.0)[0]                                       # so that the step holds on the longest ones too
+    if pieces is not None:
+        P = P[pieces(P)]
     m = np.clip(np.ceil(np.linalg.norm(P - np.roll(P, 1, 1), axis=2).max(1) / step), 1, 80).astype(int)
-    out = []
+    out = [np.zeros((0, 3))]
     for q in np.unique(m):
         T = P[m == q]
         a, b = np.meshgrid(np.arange(q + 1), np.arange(q + 1), indexing="ij")
         u = a + b <= q
         a, b = (a[u] / q)[None, :, None], (b[u] / q)[None, :, None]
-        for k in range(0, len(T), 20000):
-            t = T[k:k + 20000]
+        n = max(1, min(20000, 2000000 // a.shape[1]))             # 2 M points at a time
+        for k in range(0, len(T), n):
+            t = T[k:k + n]
             x = (t[:, None, 0] * a + t[:, None, 1] * b + t[:, None, 2] * (1 - a - b)).reshape(-1, 3)
-            out.append(x[_firsts(x)])
+            x = x[_firsts(x)]
+            out.append(x if keep is None else x[keep(x)])
     out = np.concatenate(out)
-    return out[_firsts(out)]
+    return out[_firsts(out)] if len(out) else out
 
 
 def unseen(W, drawn, ground, line, log=print):
@@ -313,7 +319,8 @@ def unseen(W, drawn, ground, line, log=print):
     if not len(D):
         return W
     sq = np.array([1, 0.6, 1])
-    kd = cKDTree(points_on(D) * sq)
+    kd = cKDTree(np.r_[points_on(D, pieces=lambda q: near(q, UNSEEN_REACH + 3), keep=lambda x: kl.query(x[:, [0, 2]])[0] < UNSEEN_REACH + 6),
+                       [[1e9] * 3]] * sq)
     cand = near(W, UNSEEN_REACH)
     n = np.cross(W[:, 1] - W[:, 0], W[:, 2] - W[:, 0])
     cand &= (np.linalg.norm(n, axis=1) > 2e-6) & (np.abs(n[:, 1]) < FLAT * np.linalg.norm(n, axis=1))
@@ -352,8 +359,10 @@ def unseen(W, drawn, ground, line, log=print):
         open_[a[real | bad]] = False
         last[a] = np.where(np.isnan(h), last[a], h)
     # neighbours decide together, so that no single pieces stay standing
-    kk = cKDTree(c[k0][:, [0, 2]])
-    vote = np.array([safe[x].mean() for x in kk.query_ball_point(c[k0][:, [0, 2]], 6.0)])
+    # (counted, not listed: 75,000 pieces of a solid hedge with 2,260 neighbours each were 6 GB of lists)
+    xz = c[k0][:, [0, 2]]
+    vote = (cKDTree(np.r_[xz[safe], [[1e9, 1e9]]]).query_ball_point(xz, 6.0, return_length=True)
+            / np.maximum(cKDTree(xz).query_ball_point(xz, 6.0, return_length=True), 1))
     go = k0[vote > 0.7]
     if not len(go):
         return W

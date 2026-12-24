@@ -79,11 +79,23 @@ def c01(c):
     g, view = PH.ground(c.pr)
     racing = {k for k, s in view.d["surfaces"].items() if (s or {}).get("zone") == "RACING"} or {"ROAD", "KERB"}
     off = [i for i, (key, _) in enumerate(g.at_many(P)) if key not in racing]      # g.at() of every point, all at once
-    out = []
-    for a, b in _runs(off)[:20]:
+    out, runs = [], _runs(off)
+    # one or two points: a joint between two pieces of road, or a patch of another surface. The build closes the joints, and nothing in
+    # the line can put it right: twenty warnings with a Repair button that changed nothing (Mexico City 2022)
+    small = [r for r in runs if r[1] - r[0] < 2]
+    runs = [r for r in runs if r[1] - r[0] >= 2]
+    settled = np.asarray(PH.drape(c.pr, P[off].tolist())[0], np.float64) if runs else None
+    helps = {i for i, q, (key, _) in zip(off, settled, g.at_many(settled)) if key in racing} if runs else set()
+    for a, b in runs[:20]:
+        fix = ({"kind": "choice", "op": "settle_line", "label": "settle the line onto the road (or move these points in Track mode)"}
+               if any(i in helps for i in range(a, b + 1)) else
+               {"kind": "manual", "label": "move these points onto the road (AI & racing line step), or give the ground there the Racing surface type"})
         out.append(_f(RULE["C-01"], f"racing line points {a}-{b} ({b - a + 1}) have no racing surface under them",
-                      target=f"line:{a}", where=P[a], fix={"kind": "choice", "op": "settle_line",
-                                                           "label": "settle the line onto the road (or move these points in Track mode)"}))
+                      target=f"line:{a}", where=P[a], fix=fix))
+    if small:
+        a = small[0][0]
+        out.append(_f(RULE["C-01"], f"{len(small)} place(s) of 1-2 line points cross a joint or a patch of another surface: nothing to do",
+                      target=f"line:{a}", where=P[a], severity="info"))
     return out
 
 

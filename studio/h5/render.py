@@ -10,10 +10,12 @@ import json
 import math
 import os
 import pickle
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
+from ..core import machine
 from .common import dds_read, left_of, srgb_to_lin, lin_to_srgb, tangents
 
 SUN = np.array([0.45, 0.8, 0.35])
@@ -33,6 +35,32 @@ def _tex_small(vis, stem, size=96):
         im = im.convert("RGBA")
     im = im.resize((min(size, im.width), min(size, im.height)), Image.BOX)
     return np.asarray(im, np.float32) / 255
+
+
+class Textures(dict):
+    """small copies of the track's pictures, each read once for all views (30 camera places are tried for the two pictures)"""
+
+    def __init__(self, vis):
+        super().__init__()
+        self.vis = vis
+
+    def __missing__(self, stem):
+        try:
+            t = _tex_small(self.vis, stem, 256)
+        except Exception:
+            t = np.full((4, 4, 4), 0.5, np.float32)
+        self[stem] = t
+        return t
+
+
+def _spheres(meshes):
+    """(middle, radius) of every mesh: those wholly outside a view are passed over"""
+    out = []
+    for m in meshes:
+        P = m["pos"]
+        lo, hi = (P.min(0).astype(np.float64), P.max(0).astype(np.float64)) if len(P) else (np.zeros(3), np.zeros(3))
+        out.append(((lo + hi) / 2, float(np.linalg.norm(hi - lo)) / 2))
+    return out
 
 
 def _candidates(gp):
@@ -91,7 +119,7 @@ def seen_share(meshes, mats, eye, points):
     return float(free.mean()) if len(free) else 1.0
 
 
-def pick_view(meshes, mats, vis, cands, W, H, route=None, under=()):
+def pick_view(meshes, mats, vis, cands, W, H, route=None, under=(), tex=None, balls=None):
     """route: points of the lap; the camera should see those round its target. under: candidates for a track with a roof over it,
     tried when none of the others sees the track."""
     if route is not None:
@@ -104,9 +132,11 @@ def pick_view(meshes, mats, vis, cands, W, H, route=None, under=()):
             shares += [seen(e, t) for e, t in under]
         cands = [c for c, s_ in zip(cands, shares) if s_ >= max(shares) - 0.3]
     best, best_s = cands[0], -1e9
-    for e, t in cands:
-        _, st = render(meshes, mats, vis, e, t, W // 6, H // 6, ss=1, stats=True)
-        sc = _score(st)
+    tex = Textures(vis) if tex is None else tex
+    balls = _spheres(meshes) if balls is None else balls
+    with ThreadPoolExecutor(machine.workers(0.7, 4)) as pool:
+        scores = list(pool.map(lambda c: _score(render(meshes, mats, vis, *c, W // 6, H // 6, ss=1, stats=True, tex=tex, balls=balls)[1]), cands))
+    for (e, t), sc in zip(cands, scores):
         if sc > best_s:
             best, best_s = (e, t), sc
     return best
@@ -159,7 +189,7 @@ def _cut_near(C, UV, near=NEAR_CUT, up=None):
     return np.concatenate(outC), np.concatenate(outU)
 
 
-def render(meshes, mats, vis, eye, tgt, W, H, fov=50.0, ss=2, stats=False):
+def render(meshes, mats, vis, eye, tgt, W, H, fov=50.0, ss=2, stats=False, tex=None, balls=None):
     """-> (image, n triangles) or, with stats, (None, {road: share of the picture showing the road, near: share covered by things
     within 25 m of the camera})"""
     eye, tgt = np.asarray(eye, np.float64), np.asarray(tgt, np.float64)
@@ -172,7 +202,8 @@ def render(meshes, mats, vis, eye, tgt, W, H, fov=50.0, ss=2, stats=False):
     fy = (Hp / 2) / math.tan(math.radians(fov) / 2)
     far = 2500.0
     cols, polys, depth = [], [], []
-    texcache = {}
+    texcache = Textures(vis) if tex is None else tex
+    side = math.hypot(Wp, Hp) / 2 / fy                 # tangent of half the picture's diagonal
     budget = [4_000_000]
     st_road, st_near = [0.0], [0.0]
 
@@ -180,10 +211,15 @@ def render(meshes, mats, vis, eye, tgt, W, H, fov=50.0, ss=2, stats=False):
         zq = np.maximum(Q[..., 2], 1e-3)
         return Wp / 2 + fy * Q[..., 0] / zq, Hp / 2 - fy * Q[..., 1] / zq
 
-    for m in meshes:
+    for k_, m in enumerate(meshes):
         mm = mats.get(m["mat"])
         if not mm or mm.get("kind") in ("blend", "decal"):
             continue
+        if balls is not None:
+            mid, rad = balls[k_]
+            z_ = float((mid - eye) @ f)
+            if z_ + rad < NEAR or float(np.linalg.norm(mid - eye - z_ * f)) > side * max(z_, 0.0) + rad * math.hypot(1.0, side):
+                continue                              # behind the camera or beside the picture
         P = m["pos"].astype(np.float64)
         T = m["tri"]
         q = P - eye
@@ -241,18 +277,13 @@ def render(meshes, mats, vis, eye, tgt, W, H, fov=50.0, ss=2, stats=False):
         if not len(C):
             continue
         stem = mm["main"]
-        if stem not in texcache:
-            try:
-                texcache[stem] = _tex_small(vis, stem, 256)
-            except Exception:
-                texcache[stem] = np.full((4, 4, 4), 0.5, np.float32)
-        tex = texcache[stem]
-        th, tw_ = tex.shape[:2]
+        pic = texcache[stem]
+        th, tw_ = pic.shape[:2]
         uv = UV.mean(1)
         st = mm.get("main_st") or [1, 1, 0, 0]
         ui = (np.mod(uv[:, 0] * st[0] + st[2], 1.0) * tw_).astype(int).clip(0, tw_ - 1)
         vi = (np.mod(uv[:, 1] * st[1] + st[3], 1.0) * th).astype(int).clip(0, th - 1)
-        c = tex[vi, ui]
+        c = pic[vi, ui]
         if mm.get("kind", "").startswith("cutout"):
             ok = c[:, 3] > 0.5
             C, nrm, X, Y, c = C[ok], nrm[ok], X[ok], Y[ok], c[ok]
@@ -272,7 +303,8 @@ def render(meshes, mats, vis, eye, tgt, W, H, fov=50.0, ss=2, stats=False):
             zc_ = C[..., 2].mean(1)
             st_road[0] += float(ar[zc_ < 600].sum()) if mm.get("road") else 0.0
             st_near[0] += float(ar[zc_ < 25.0].sum())
-        polys.extend(zip(X, Y))
+        if not stats:
+            polys.append(np.stack([X, Y], 2).reshape(-1, 6))
         cols.append(rgb)
         # painter's order on the far end: NR2003's huge flat ground triangles (up to 1.6 km2) must go behind what stands on them
         depth.append(0.25 * zc + 0.75 * C[..., 2].max(1))
@@ -286,9 +318,11 @@ def render(meshes, mats, vis, eye, tgt, W, H, fov=50.0, ss=2, stats=False):
         cols = np.concatenate(cols)
         depth = np.concatenate(depth)
         dr = ImageDraw.Draw(img)
-        for j in np.argsort(-depth):
-            xs, ys = polys[j]
-            dr.polygon([(xs[0], ys[0]), (xs[1], ys[1]), (xs[2], ys[2])], fill=tuple(int(v) for v in cols[j]))
+        order = np.argsort(-depth)
+        polys, cols = np.concatenate(polys)[order], cols[order]
+        for a in range(0, len(order), 100000):                  # as plain lists: several times quicker than one number at a time
+            for q, c in zip(polys[a:a + 100000].tolist(), cols[a:a + 100000].tolist()):
+                dr.polygon(q, fill=tuple(c))
     img = img.resize((W, H), Image.LANCZOS).filter(ImageFilter.UnsharpMask(radius=1.2, percent=60, threshold=2))
     return img, len(depth) if isinstance(depth, np.ndarray) else 0
 
@@ -309,10 +343,11 @@ def build(out_dir, ui_dir, log=print):
     gp = json.load(open(os.path.join(out_dir, "gameplay.json")))
     cl, ct, cr = _candidates(gp)
     route = np.asarray(gp["route"], np.float64)
-    e1, t1 = pick_view(meshes, mats, vis, cl, 1920, 934, route, cr)
-    e2, t2 = pick_view(meshes, mats, vis, ct, 1600, 776, route, cr)
-    img, n = render(meshes, mats, vis, e1, t1, 1920, 934)
+    tex, balls = Textures(vis), _spheres(meshes)
+    e1, t1 = pick_view(meshes, mats, vis, cl, 1920, 934, route, cr, tex, balls)
+    e2, t2 = pick_view(meshes, mats, vis, ct, 1600, 776, route, cr, tex, balls)
+    img, n = render(meshes, mats, vis, e1, t1, 1920, 934, tex=tex, balls=balls)
     fade_left(img).save(os.path.join(ui_dir, "loading.png"), optimize=True)
-    img2, n2 = render(meshes, mats, vis, e2, t2, 1600, 776)
+    img2, n2 = render(meshes, mats, vis, e2, t2, 1600, 776, tex=tex, balls=balls)
     img2.save(os.path.join(ui_dir, "track_image.png"), optimize=True)
     log(f"  pictures: loading.png 1920 x 934 ({n} triangles), track_image.png 1600 x 776 ({n2} triangles)")

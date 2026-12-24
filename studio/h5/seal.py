@@ -12,38 +12,67 @@ DY = 0.8                                                                        
 
 
 class Cover:
-    """heights of the triangles over / under many points at once"""
+    """heights of the triangles over / under many points at once.
+
+    Every triangle is listed in the cells of a grid it lies over, in a grid coarse enough for it: at most MOST cells a triangle (1 m
+    cells, then 16 m, 256 m ...). One grid of 1 m cells listed every square metre under a triangle's outline: a flat ground polygon
+    60 km across asked for 161 GB and froze the PC (2026-12-24); a 5 km one, as many Assetto Corsa tracks have round them, for 1 GB."""
+    MOST, GROW, PAIRS = 64, 16, 1500000
 
     def __init__(self, P, cell=1.0):
-        self.P, self.cell = P, cell
+        self.P, self.cell, self.grids = P, cell, []
+        if not len(P):
+            return
         q = P[:, :, [0, 2]]
-        lo, hi = (np.floor(f / cell).astype(np.int64) for f in (q.min(1), q.max(1)))
-        self.o, self.w = lo.min(0), int(np.ptp(np.r_[lo[:, 0], hi[:, 0]])) + 3
-        wx, cnt = hi[:, 0] - lo[:, 0] + 1, (hi - lo + 1).prod(1)
-        t = np.repeat(np.arange(len(P)), cnt)
-        j = np.arange(cnt.sum()) - np.repeat(np.cumsum(cnt) - cnt, cnt)
-        key = (lo[t, 1] + j // wx[t] - self.o[1]) * self.w + lo[t, 0] + j % wx[t] - self.o[0]
-        s = np.argsort(key, kind="stable")
-        self.t, self.key = t[s], key[s]
+        qlo, qhi = q.min(1), q.max(1)
+        left = np.arange(len(P))
+        while len(left):
+            lo, hi = (np.floor(f[left] / cell).astype(np.int64) for f in (qlo, qhi))
+            cnt = (hi - lo + 1).prod(1)
+            fits = cnt <= self.MOST
+            if fits.any():
+                lo, hi, cnt, ids = lo[fits], hi[fits], cnt[fits], left[fits]
+                o, w = lo.min(0), int(hi[:, 0].max() - lo[:, 0].min()) + 3
+                wx = hi[:, 0] - lo[:, 0] + 1
+                t = np.repeat(np.arange(len(ids)), cnt)
+                j = np.arange(cnt.sum()) - np.repeat(np.cumsum(cnt) - cnt, cnt)
+                key = (lo[t, 1] + j // wx[t] - o[1]) * w + lo[t, 0] + j % wx[t] - o[0]
+                s = np.argsort(key, kind="stable")
+                self.grids.append((cell, o, w, ids[t[s]], key[s]))
+            left, cell = left[~fits], cell * self.GROW
 
     def near(self, X, dy):
-        """the height of the ground closest to each point's own height, nan where none is within dy"""
-        out = np.full(len(X), np.nan)
+        """the height of the ground closest to each point's own height, nan where none is within dy (one number, or one per point)"""
+        out, dy = np.full(len(X), np.nan), np.broadcast_to(np.asarray(dy, np.float64), len(X))
         for a in range(0, len(X), 200000):
-            out[a:a + 200000] = self._near(X[a:a + 200000], dy)
+            out[a:a + 200000] = self._near(X[a:a + 200000], dy[a:a + 200000])
         return out
 
     def _near(self, X, dy):
-        c = np.floor(X[:, [0, 2]] / self.cell).astype(np.int64) - self.o
-        k = c[:, 1] * self.w + c[:, 0]
-        k = np.where((c >= 0).all(1) & (c[:, 0] < self.w), k, -1)
-        a = np.searchsorted(self.key, k, "left")
-        m = np.searchsorted(self.key, k, "right") - a
         out = np.full(len(X), np.nan)
-        if not m.sum():
+        found = []
+        for cell, o, w, ids, key in self.grids:
+            c = np.floor(X[:, [0, 2]] / cell).astype(np.int64) - o
+            k = c[:, 1] * w + c[:, 0]
+            k = np.where((c >= 0).all(1) & (c[:, 0] < w), k, -1)
+            a = np.searchsorted(key, k, "left")
+            m = np.searchsorted(key, k, "right") - a
+            if m.sum():
+                found.append((ids, a, m))
+        if not found:
             return out
-        i = np.repeat(np.arange(len(X)), m)
-        T = self.P[self.t[a[i] + np.arange(m.sum()) - np.repeat(np.cumsum(m) - m, m)]]
+        # counted before anything is listed: long thin triangles share their coarse cells with many points, and a pair costs about
+        # 180 bytes below (Detroit: 1 GB for 200,000 points)
+        if sum(int(m.sum()) for _, _, m in found) > self.PAIRS and len(X) > 1:
+            h = len(X) // 2
+            return np.r_[self._near(X[:h], dy[:h]), self._near(X[h:], dy[h:])]
+        pts, tris = [], []
+        for ids, a, m in found:
+            i = np.repeat(np.arange(len(X)), m)
+            pts.append(i)
+            tris.append(ids[a[i] + np.arange(m.sum()) - np.repeat(np.cumsum(m) - m, m)])
+        i = np.concatenate(pts)
+        T = self.P[np.concatenate(tris)]
         q = X[i]
         w = [(T[:, (v + 2) % 3, 0] - T[:, (v + 1) % 3, 0]) * (q[:, 2] - T[:, (v + 1) % 3, 2])
              - (T[:, (v + 2) % 3, 2] - T[:, (v + 1) % 3, 2]) * (q[:, 0] - T[:, (v + 1) % 3, 0]) for v in range(3)]
@@ -53,7 +82,7 @@ class Cover:
         w = [x / d for x in w]
         ok &= (w[0] >= -1e-7) & (w[1] >= -1e-7) & (w[2] >= -1e-7)
         h = w[0] * T[:, 0, 1] + w[1] * T[:, 1, 1] + w[2] * T[:, 2, 1]
-        ok &= np.abs(h - q[:, 1]) <= dy
+        ok &= np.abs(h - q[:, 1]) <= dy[i]
         i, h = i[ok], h[ok]
         s = np.argsort(-np.abs(h - X[i, 1]), kind="stable")                     # the closest is written last
         out[i[s]] = h[s]
@@ -135,3 +164,97 @@ def strips(P, ways, log=print):
     S[up] = S[up][:, [0, 2, 1]]
     log(f"  ground: {count} narrow cracks between its pieces closed (up to {widest * 100:.0f} cm; a wheel over one finds no ground)")
     return S
+
+
+# --- wider holes: drawn road without collision ------------------------------------------------------------------------------------------
+PATCH_LINE, PATCH_LANE, SPAN = 18.0, 8.0, 4.0            # m from the racing line / the pit lane; m to the next solid ground, on both sides
+
+
+def patches(sets, drawn, line, lane, log=print):
+    """Holes in the ground near the track with a drawn surface over them (Nashville: a strip 2 m wide along 600 m of banking, in the
+    source's own physics): the drawn surface becomes solid there. Only where solid ground at the same slope goes on at both sides of
+    the hole. sets: {name: (n, 3, 3)} drivable triangles; drawn: (m, 3, 3) -> {name: triangles to add}; each piece joins the kind of ground next to it"""
+    from scipy.spatial import cKDTree
+    from .walls import _split
+    names = [k for k in sets if len(sets[k])]
+    if not names or not len(drawn) or len(line) < 4:
+        return {}
+    from .common import left_of, tangents
+    from .gamedata import resample
+    ways = [(resample(np.asarray(q, np.float64)[:, :3], 1.0, closed=c)[0], r, c) for q, r, c in ((line, PATCH_LINE, True), (lane, PATCH_LANE, False))
+            if len(q) > 3]
+    trees = [(cKDTree(q[:, [0, 2]]), r) for q, r, _ in ways]
+
+    def near(P, more=0.0):
+        c = P.mean(1)
+        r = np.linalg.norm(P - c[:, None], axis=2).max(1)
+        return P[np.any([t.query(c[:, [0, 2]])[0] < w + r + more for t, w in trees], axis=0)]
+    G = [near(sets[k], SPAN + 1) for k in names]
+    kind = np.repeat(np.arange(len(names)), [len(x) for x in G])
+    G = np.concatenate(G)
+    if not len(G):
+        return {}
+    g = Cover(G)
+    # walk outward from the line: the spots where the ground ends under the walker
+    spots = []
+    for q, most, closed in ways:
+        side = left_of(tangents(q, closed)) * [1.0, 0.0, 1.0]
+        h = g.near(q, 2.0)
+        y0 = np.where(np.isnan(h), q[:, 1], h)
+        for sg in (1.0, -1.0):
+            y, gone = y0.copy(), np.zeros(len(q))
+            for o in np.arange(0.0, most, 0.5):
+                x = q + side * sg * o
+                x[:, 1] = y
+                h = g.near(x, 0.5 + 0.7 * gone)
+                gone = np.where(np.isnan(h), gone + 0.5, 0.0)
+                spots.append(x[np.isnan(h)])
+                y = np.where(np.isnan(h), y, h)
+    spots = np.concatenate(spots)
+    if not len(spots):
+        return {}
+    ks = cKDTree(spots[:, [0, 2]])
+    c = drawn.mean(1)
+    r = np.linalg.norm(drawn - c[:, None], axis=2).max(1)
+    c, lo, hi = c[:, [0, 2]], spots[:, [0, 2]].min(0), spots[:, [0, 2]].max(0)
+    k = ((c > lo - r[:, None] - 1) & (c < hi + r[:, None] + 1)).all(1)
+    for small in (True, False):                          # the search reach is the largest triangle's: the few huge ones on their own
+        i = np.where(k & ((r < 4.0) == small))[0]
+        if len(i):
+            k[i] = ks.query(c[i], distance_upper_bound=float(r[i].max()) + 1.0, workers=-1)[0] < r[i] + 0.8
+    D = drawn[k]
+    n = np.cross(D[:, 1] - D[:, 0], D[:, 2] - D[:, 0])
+    D = D[np.abs(n[:, 1]) > 0.75 * (np.linalg.norm(n, axis=1) + 1e-12)]
+    if not len(D):
+        return {}
+    P = near(_split(near(_split(D, 12.0)[0]), 0.8)[0])
+    P = P[ks.query(P.mean(1)[:, [0, 2]])[0] < 1.2] if len(P) else P
+    if not len(P):
+        return {}
+    c = P.mean(1)
+    k = np.isnan(g.near(c, 2.0))                 # nothing solid just above or below: a drawn layer under the road is no hole
+    P, c = P[k], c[k]
+    if not len(P):
+        return {}
+    ok = np.zeros(len(P), bool)
+    for a in np.arange(0, np.pi, np.pi / 6):
+        v = np.array([np.cos(a), 0.0, np.sin(a)])
+        ends = []
+        for sg in (1.0, -1.0):
+            far, h = np.full(len(P), np.nan), np.full(len(P), np.nan)
+            for d in (0.75, 1.5, 2.5, SPAN):
+                x = g.near(c + v * sg * d, 0.7 * d + 0.1)
+                new = np.isnan(far) & ~np.isnan(x)
+                far[new], h[new] = d, x[new]
+            ends.append((far, h))
+        (d1, h1), (d2, h2) = ends
+        with np.errstate(invalid="ignore"):      # on the straight line from the ground on one side to the ground on the other
+            ok |= np.abs(h1 + (h2 - h1) * d1 / (d1 + d2) - c[:, 1]) < 0.25
+    P, c = P[ok], c[ok]
+    area = float(np.linalg.norm(np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0]), axis=1).sum() / 2) if len(P) else 0.0
+    if area < 2.0:
+        return {}
+    j = cKDTree(G.mean(1)).query(c, k=min(8, len(G)))[1].reshape(len(P), -1)
+    pick = np.array([np.bincount(x).argmax() for x in kind[j]])
+    log(f"  ground: {area:.0f} m2 of drawn surface near the track had no collision under it (a car would fall through): made solid")
+    return {names[i]: P[pick == i] for i in np.unique(pick)}

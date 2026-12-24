@@ -119,7 +119,7 @@ def build(pr, out_dir, log=print):
     from scipy.spatial import cKDTree
     band = _line_tree(pr)
     from . import solid
-    pieces, stray, drawn, bars = [], {}, [], []
+    pieces, stray, drawn, bars, stands, floors = [], {}, [], [], [], []
     # settings.terrain_fill = False: the source's physics covers every reachable place (rFactor 2 / NASCAR 21 GMTs), no visual fill
     fill = pr.d.get("settings", {}).get("terrain_fill", True) is not False
     for o in pr.d["objects"]:
@@ -134,8 +134,13 @@ def build(pr, out_dir, log=print):
         P = p[idx]
         if o.get("render", True) and not _leaves(pr, o):
             drawn.append(P)
-            if cls is None and solid.is_barrier(o.get("name"), (pr.d["meshes"].get(o["mesh"]) or {}).get("material")):
+            mat = (pr.d["meshes"].get(o["mesh"]) or {}).get("material")
+            if cls is None and solid.is_barrier(o.get("name"), mat):
                 bars.append(P)
+            if ((pr.d.get("materials") or {}).get(mat) or {}).get("alpha") != "blend":
+                floors.append(P)
+                if not solid.no_barrier(o.get("name"), mat):
+                    stands.append(P)
         if cls is None and not fill:
             continue
         if cls is not None:
@@ -173,7 +178,8 @@ def build(pr, out_dir, log=print):
     n_fill = 0
     if vis and phys and len(line) > 3:
         allp = np.concatenate(phys)
-        g = Ground([(allp.reshape(-1, 3), np.arange(len(allp) * 3).reshape(-1, 3))], cell=4.0)
+        from .seal import Cover
+        g = Cover(allp)
         tree = cKDTree(line[:, [0, 2]])
         cand = []
         for P in vis:
@@ -194,15 +200,18 @@ def build(pr, out_dir, log=print):
                 cand.append(P)
         if cand:
             C = np.concatenate(cand)
-            keep = np.zeros(len(C), bool)
-            cen = C.mean(1)
-            for k, q in enumerate(cen):
-                h = g.height(q[0], q[2], q[1] + 1.0)
-                keep[k] = h is None or abs(h - q[1]) > 3.0
+            keep = np.isnan(g.near(C.mean(1), 3.0))
             C = _up(C[keep]) - np.array([0, 0.05, 0])
             if len(C):
                 sets["grass"].append(C)
                 n_fill = len(C)
+    if floors:
+        from . import seal
+        lane = ((pr.d.get("pit") or {}).get("lane")) or []
+        more = seal.patches({k: np.concatenate(sets[k]) for k in GROUND_SETS if sets[k]}, to_h5(np.concatenate(floors), y_off), line,
+                            to_h5(np.asarray(lane, np.float64), y_off) if len(lane) > 3 else [], log)
+        for k, P in more.items():
+            sets[k].append(_up(P))
     # nothing may hang over the drivable road: Heat 5 finds the ground with a ray straight down from y = 100, so a bridge deck,
     # gantry or banner with collision over the road becomes the "ground" and throws the car up / over; wall pieces hanging above
     # car height flip cars that touch them (Kentucky 0.1.3). Roads over roads (crossovers) are kept and reported (multi-level).
@@ -220,7 +229,8 @@ def build(pr, out_dir, log=print):
         add = solid.blocks(to_h5(np.concatenate(bars), y_off), np.concatenate(have) if have else None, line,
                            to_h5(np.asarray(lane, np.float64), y_off) if len(lane) > 3 else [],
                            to_h5(np.asarray([q["p"] for q in stalls], np.float64), y_off) if stalls else [], log)
-    if sets["wall"] or len(add):
+    find_missing = bool(stands and (pr.d["line"].get("points") or []))
+    if sets["wall"] or len(add) or find_missing:
         from . import walls
         ground = [np.concatenate(sets[k]) for k in GROUND_SETS if sets[k]]
         ground = np.concatenate(ground) if ground else None
@@ -230,6 +240,14 @@ def build(pr, out_dir, log=print):
         if len(W):
             W = walls.not_loose(walls.buried(walls.no_tufts(W, ground, log), ground, line, log), line, log)
             W = walls.unseen(W, to_h5(np.concatenate(drawn), y_off) if drawn else [], ground, ways, log)
+        if find_missing:
+            # after the invisible walls are out: one of those 1.5 m in front of a drawn rail made the rail count as solid here, then it
+            # was taken out as not drawn, and the rail had no collision at all
+            stalls = ((pr.d.get("pit") or {}).get("stalls")) or []
+            more = solid.missing(to_h5(np.concatenate(stands), y_off), np.concatenate([W, add]), ground, line,
+                                 to_h5(np.asarray(lane, np.float64), y_off) if len(lane) > 3 else [],
+                                 to_h5(np.asarray([q["p"] for q in stalls], np.float64), y_off) if stalls else [], log)
+            add = np.concatenate([add, more])
         if len(add):
             W = np.concatenate([W, walls.not_loose(add, line, log)])
         sets["wall"] = [walls.clean(W, log)]           # both sides, no flat tops
@@ -272,7 +290,145 @@ def build(pr, out_dir, log=print):
     return meta
 
 
+SLIM_LONG = 640000                                        # as much as the roomiest base takes besides its grass
 SLIM_FROM, SLIM_NEAR, SLIM_WALL = 480000, 18.0, 60.0      # verts of road + walls; m from the racing line / pit lane
+
+
+WALL_HIGH = 3.0          # m of a wall over its own foot that a car can meet
+
+
+def low_walls(V, T, ground, high=WALL_HIGH, deep=1.0):
+    """Which wall triangles a car can meet: not the ones that start more than `high` m over the ground, nor the ones that end more than
+    `deep` m under it. The ground is taken at the wall and up to 2.5 m to either side of it, the highest of it for "over" and the lowest
+    for "under": a wall at the foot of a bank stays whole. Where there is no ground at all, a wall keeps the lowest `high` m over the
+    foot of its own piece at that place (2 m cells). Assetto Corsa's invisible walls are often 7 m high in 1 m rows, and Le Mans' reach
+    77 m into the ground: six of ten of its wall triangles were under it."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from . import seal
+    P = V[T].astype(np.float64)
+    low, top = P[:, :, 1].min(1), P[:, :, 1].max(1)
+    hi, lo = np.full(len(T), -np.inf), np.full(len(T), np.inf)
+    if len(ground):
+        cover = seal.Cover(np.asarray(ground, np.float64))
+        n = np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0])
+        n[:, 1] = 0
+        n /= np.maximum(np.linalg.norm(n, axis=1), 1e-12)[:, None]
+        c = P.mean(1)
+        c[:, 1] = (low + top) / 2
+        for o in (0.0, 1.0, -1.0, 2.5, -2.5):
+            g = cover.near(c + n * o, 1e5)                 # the ground nearest to the triangle's own height there
+            hi, lo = np.where(np.isnan(g), hi, np.maximum(hi, g)), np.where(np.isnan(g), lo, np.minimum(lo, g))
+    e = np.concatenate([T[:, [0, 1]], T[:, [1, 2]]])
+    piece = connected_components(coo_matrix((np.ones(len(e), bool), (e[:, 0], e[:, 1])), shape=(len(V), len(V))), directed=False)[1]
+    _, at = np.unique(np.c_[piece, np.floor(V[:, [0, 2]] / 2.0).astype(np.int64)], axis=0, return_inverse=True)
+    at = at.ravel()
+    foot = np.full(at.max() + 1, np.inf)
+    np.minimum.at(foot, at, V[:, 1])
+    return np.where(np.isfinite(lo), (low <= hi + high) & (top >= lo - deep), low <= foot[at[T]].min(1) + high)
+
+
+def _axis(at, d, n, off):
+    """Per vertex: the one direction its vectors d (rows of `at`) share, whichever way they point -> (unit axis, they do share one)"""
+    M = np.zeros((n, 3, 3))
+    for i in range(3):
+        for j in range(i, 3):
+            M[:, i, j] = M[:, j, i] = np.bincount(at, d[:, i] * d[:, j], n)
+    w, E = np.linalg.eigh(M)
+    e = E[:, :, 2]
+    e *= np.where(np.take_along_axis(e, np.abs(e).argmax(1)[:, None], 1) < 0, -1.0, 1.0)
+    return e, w[:, 2] > np.cos(off) ** 2 * np.maximum(w.sum(1), 1e-12)
+
+
+def planes(V, T, cell):
+    """For vertices flat() names: three whole numbers of the plane their triangles lie in (its slope, and its height at the middle of the
+    vertex's own cell). Two vertices of one cell with the same numbers lie in one plane and can be joined; without them the level and the
+    banked side of a crease in one cell were averaged, 28 cm off beside the racing line."""
+    W = V.astype(np.float64)
+    n = np.cross(W[T[:, 1]] - W[T[:, 0]], W[T[:, 2]] - W[T[:, 0]])
+    n *= np.where(n[:, 1:2] < 0, -1.0, 1.0)
+    N = np.stack([np.bincount(T.ravel(), np.repeat(n[:, a], 3), len(V)) for a in range(3)], 1)
+    sx, sz = N[:, 0] / np.maximum(N[:, 1], 1e-9), N[:, 2] / np.maximum(N[:, 1], 1e-9)
+    c = (np.floor(W / cell) + 0.5) * cell
+    h = W[:, 1] + sx * (W[:, 0] - c[:, 0]) + sz * (W[:, 2] - c[:, 2])
+    return np.stack([np.round(sx * 128), np.round(sz * 128), np.round(h / 0.02)], 1).astype(np.int64)
+
+
+def thin_edges(V, T, size):
+    """Vertices on an edge of the surface with a triangle narrower than `size` at them: a kerb 30 cm wide, the strip that closes a crack,
+    a low block. On a grid of that size both edges of such a strip fell into one row of cells and the strip was gone."""
+    U = T[np.unique(np.sort(T, 1), axis=0, return_index=True)[1]]
+    P = V.astype(np.float64)[U]
+    long_ = np.linalg.norm(P - np.roll(P, -1, 1), axis=2).max(1)
+    thin = np.linalg.norm(np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0]), axis=1) / np.maximum(long_, 1e-9) < size
+    e = np.sort(np.concatenate([U[:, [0, 1]], U[:, [1, 2]], U[:, [2, 0]]]), 1)
+    u, cnt = np.unique(e, axis=0, return_counts=True)
+    on, out = np.zeros(len(V), bool), np.zeros(len(V), bool)
+    on[u[cnt == 1].ravel()] = True
+    out[U[thin].ravel()] = True
+    return on & out
+
+
+def pieces(V, T, weld=0.02):
+    """For each vertex the number of the connected piece of the mesh it is in; vertices at one place (2 cm) count as one. Two walls in
+    one line with an opening between them are two pieces: their ends are never joined across it."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    w = np.unique(np.round(V.astype(np.float64) / weld).astype(np.int64), axis=0, return_inverse=True)[1].ravel()
+    a, b = w[T].ravel(), w[T[:, [1, 2, 0]]].ravel()
+    n = int(w.max()) + 1 if len(w) else 0
+    return connected_components(coo_matrix((np.ones(len(a), np.int8), (a, b)), shape=(n, n)), directed=False)[1][w]
+
+
+def flat_wall(V, T, off=0.035, block=8.0):
+    """As flat(), for walls (upright, every triangle there twice, once each way round) -> (which vertices, 10 whole numbers per vertex:
+    its plane, and for one on a straight edge of the wall that edge's line). Vertices with the same numbers can be joined and the wall
+    stays where it is, as high and as long: two walls a hand apart, the two faces of one, or its top and its foot never share them. Most
+    walls are two rows of triangles, so most of their vertices are on an edge."""
+    unit = lambda v: v / np.maximum(np.linalg.norm(v, axis=1), 1e-12)[:, None]
+    W = V.astype(np.float64)
+    U = T[np.unique(np.sort(T, 1), axis=0, return_index=True)[1]]
+    e, ok = _axis(U.ravel(), np.repeat(unit(np.cross(W[U[:, 1]] - W[U[:, 0]], W[U[:, 2]] - W[U[:, 0]])), 3, 0), len(V), off)
+    key = np.zeros((len(V), 10), np.int64)
+    # directions on a 1/128 grid and places from the corner of the vertex's own block: taken from the map's origin, a hair's
+    # difference in direction is metres at 1500 m, and no two vertices of one wall got the same numbers. block = the cell vertices are
+    # joined in: with 8 m blocks and 3.5 m cells, two vertices of one cell either side of a block border measured from different
+    # corners, and the two faces of a wall 31 cm thick, 2 degrees off the axis, shared numbers there (a 20 cm notch in the wall)
+    near = W - np.floor(W / block) * block
+    grid = lambda v: (np.round(v * 128), unit(np.round(v * 128)))
+    key[:, :3], eq = grid(e)
+    key[:, 3] = np.round(np.einsum("ij,ij->i", eq, near) / 0.05)
+    edge = np.sort(np.concatenate([U[:, [0, 1]], U[:, [1, 2]], U[:, [2, 0]]]), 1)
+    u, cnt = np.unique(edge, axis=0, return_counts=True)
+    u = u[cnt == 1]
+    if len(u):
+        at = u.ravel()
+        d, straight = _axis(at, np.repeat(unit(W[u[:, 1]] - W[u[:, 0]]), 2, 0), len(V), off)
+        on = np.bincount(at, minlength=len(V))
+        ok &= (on == 0) | ((on == 2) & straight)
+        b = on == 2
+        key[b, 4:7], dq = grid(d[b])
+        key[b, 7:] = np.round((near[b] - dq * np.einsum("ij,ij->i", near[b], dq)[:, None]) / 0.05)
+        key[b, 4] += 1000                                                     # never the same as a vertex inside the wall
+    return ok, key
+
+
+def flat(V, T, off=0.035):
+    """Vertices with only level company: every triangle at them lies within `off` (rad, 2 deg) of the same plane, and none is on an edge
+    of the surface"""
+    n = np.cross(V[T[:, 1]] - V[T[:, 0]], V[T[:, 2]] - V[T[:, 0]]).astype(np.float64)
+    n /= np.maximum(np.linalg.norm(n, axis=1), 1e-12)[:, None]
+    n *= np.where(n[:, 1:2] < 0, -1.0, 1.0)
+    at, own = T.ravel(), np.repeat(np.arange(len(T)), 3)
+    N = np.stack([np.bincount(at, n[own, a], len(V)) for a in range(3)], 1)
+    N /= np.maximum(np.linalg.norm(N, axis=1), 1e-12)[:, None]
+    worst = np.ones(len(V))
+    np.minimum.at(worst, at, np.einsum("ij,ij->i", n[own], N[at]))
+    e = np.sort(np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]), 1)
+    u, cnt = np.unique(e, axis=0, return_counts=True)
+    ok = worst > np.cos(off)
+    ok[u[cnt == 1].ravel()] = False
+    return ok
 
 
 def slim(out, ways, log=print, most=SLIM_FROM):
@@ -296,17 +452,45 @@ def slim(out, ways, log=print, most=SLIM_FROM):
         r = np.linalg.norm(P - P.mean(1, keepdims=True), axis=2).max(1)
         put("wall", V, T[tree.query(P.mean(1)[:, [0, 2]])[0] < SLIM_WALL + r])
     src = {k: (out[k + "_v"], out[k + "_t"]) for k in drive + ("wall",)}
-    cell = 0.0
-    for cell in (0.5, 1.0, 1.5, 2.0, 3.0):
-        if total() <= most:
+    cell = fine = level = 0.0
+    long_, level_at, plane_at, piece_at = False, {}, {}, None
+    # then, for a very long and very detailed track only (Le Mans: 1.2 million): what lies in one plane (level road, the inside of a
+    # 7 m wall cut into 1 m pieces) on a wide grid, and in the end the rest on one of centimetres
+    for cell, level, fine in ((0.5, 0, 0), (1.0, 0, 0), (1.5, 0, 0), (2.0, 0, 0), (3.0, 0, 0), (3.0, 1.5, 0.05), (3.0, 2.5, 0.08), (3.0, 3.5, 0.12),
+                              (3.0, 3.5, 0.2), (3.0, 3.5, 0.3), (3.0, 3.5, 0.4)):
+        if total() <= (max(most, SLIM_LONG) if fine else most):
             break
+        if fine and not long_:
+            long_ = True
+            level_at = {k: flat(*src[k]) for k in drive if len(src[k][1])}
+            if len(src["wall"][1]):
+                V, T = src["wall"]
+                T = T[low_walls(V, T, np.concatenate([out[k + "_v"][out[k + "_t"]] for k in drive + ("grass", "sand") if k + "_t" in out
+                                                      and len(out[k + "_t"])] or [np.zeros((0, 3, 3))]))]
+                used, T = np.unique(T, return_inverse=True)
+                src["wall"] = V[used], T.reshape(-1, 3)
+                piece_at = pieces(*src["wall"])
+        if fine and len(src["wall"][1]):
+            level_at["wall"], plane_at["wall"] = flat_wall(*src["wall"], block=level)
         for k in src:
             V, T = src[k]
             if not len(T):
                 continue
             far = tree.query(V[:, [0, 2]])[0] > SLIM_NEAR
             size = min(cell, 0.6) if k == "wall" else cell                # walls keep their shape: only their small detail is joined
-            key = np.where(far[:, None], np.floor(V / size).astype(np.int64), np.c_[np.arange(len(V)), np.full((len(V), 2), 2 ** 40)])
+            key = np.zeros((len(V), 15), np.int64)                 # cell, which grid, plane and edge, piece
+            key[:, 0], key[:, 3] = np.arange(len(V)), 9            # near the track: every vertex on its own
+            key[far, :3], key[far, 3] = np.floor(V[far] / size), 0
+            if fine:
+                lv = level_at[k] if k in level_at else np.zeros(len(V), bool)
+                a, b = ~far & ~lv, lv if k in plane_at else ~far & lv         # a wall's planes also further out
+                a &= ~thin_edges(V, T, 1.5 * fine)
+                key[a, :3], key[a, 3] = np.floor(V[a] / fine), 1
+                key[b, :3], key[b, 3] = np.floor(V[b] / level), 2
+                if k in plane_at:
+                    key[b, 4:14], key[b, 14] = plane_at[k][b], piece_at[b]
+                else:
+                    key[b, 4:7] = planes(V, T, level)[b]
             _, inv, cnt = np.unique(key, axis=0, return_inverse=True, return_counts=True)
             inv = inv.ravel()
             N = np.stack([np.bincount(inv, V[:, a].astype(np.float64)) for a in range(3)], 1) / cnt[:, None]
@@ -321,7 +505,62 @@ def slim(out, ways, log=print, most=SLIM_FROM):
             U = U[np.unique(np.sort(U, 1), axis=0, return_index=True)[1]]
             put(k, *face_up(N, U.astype(np.int32)))
     log(f"  collision: road and walls lighter away from the track, {n0} -> {total()} verts (cells up to {cell:g} m from {SLIM_NEAR:g} m off "
-        "the racing line and pit lane on; nothing nearer changed)")
+        "the racing line and pit lane on; " + (f"nearer ones on a {fine * 100:.0f} cm grid, {level:g} m where it lies in one plane; no walls under the ground or more than {WALL_HIGH:g} m over it)" if fine else "nothing nearer changed)"))
+
+
+def _road_edge(col, k, reach=4.0, weld=0.02):
+    """Which vertices of set k lie on its open edge, within `reach` m of a road, berm or apron vertex (vertices at one place, 2 cm,
+    count as one: many tracks come as loose triangles)"""
+    from scipy.spatial import cKDTree
+    V, T = col[k + "_v"], col[k + "_t"]
+    road = [col[q + "_v"] for q in ("road", "berm", "apron") if len(col.get(q + "_v", ()))]
+    out = np.zeros(len(V), bool)
+    if not len(T) or not road:
+        return out
+    w = np.unique(np.round(V.astype(np.float64) / weld).astype(np.int64), axis=0, return_inverse=True)[1].ravel()
+    W = w[T]
+    e = np.sort(np.concatenate([W[:, [0, 1]], W[:, [1, 2]], W[:, [2, 0]]]), 1)
+    u, cnt = np.unique(e, axis=0, return_counts=True)
+    on = np.zeros(int(w.max()) + 1, bool)
+    on[u[cnt == 1].ravel()] = True
+    i = np.where(on[w])[0]
+    out[i] = np.isfinite(cKDTree(np.concatenate(road)).query(V[i], distance_upper_bound=reach)[0])
+    return out
+
+
+def _put_back(col, new, edge, room):
+    """The lighter grass still leaves gaps beside the road in places: there the original triangles come back, as many as `room` vertices
+    allow, nearest to the road first -> vertices added"""
+    from scipy.spatial import cKDTree
+    from .seal import Cover
+    road = [col[q + "_v"] for q in ("road", "berm", "apron") if len(col.get(q + "_v", ()))]
+    have = [col[q + "_v"][col[q + "_t"]] for q in ("road", "berm", "apron") if len(col.get(q + "_t", ()))]
+    have += [v[t] for v, t in new.values() if len(t)]
+    if not road or not have or room < 3:
+        return 0
+    cover, tree, added = Cover(np.concatenate(have).astype(np.float64)), cKDTree(np.concatenate(road)), 0
+    for k, (V, T) in new.items():
+        E = col[k + "_t"]
+        E = E[edge[k][E].any(1)] if len(E) else E
+        if not len(E):
+            continue
+        P = col[k + "_v"][E].astype(np.float64)
+        bare = np.zeros(len(P), bool)
+        for w in ((1 / 3, 1 / 3, 1 / 3), (0.8, 0.1, 0.1), (0.1, 0.8, 0.1), (0.1, 0.1, 0.8)):
+            bare |= np.isnan(cover.near(np.einsum("nij,i->nj", P, np.array(w)), 1.5))
+        i = np.where(bare)[0]
+        i = i[np.argsort(tree.query(P[i].mean(1))[0], kind="stable")]
+        # the most triangles whose vertices fit
+        order = E[i].ravel()
+        first = np.zeros(len(order), bool)
+        first[np.unique(order, return_index=True)[1]] = True
+        i = i[np.cumsum(first)[2::3] <= room - added]
+        if not len(i):
+            continue
+        used, t = np.unique(E[i], return_inverse=True)
+        new[k] = (np.concatenate([V, col[k + "_v"][used].astype(np.float32)]), np.concatenate([T, (t.reshape(-1, 3) + len(V)).astype(np.int32)]))
+        added += len(used)
+    return added
 
 
 def shrink_grass(out_dir, max_verts, log=print):
@@ -333,7 +572,7 @@ def shrink_grass(out_dir, max_verts, log=print):
     n0 = len(col["grass_v"]) + len(col["sand_v"])
     if n0 + 4 <= max_verts:
         return 0.0
-    cell = 0.25
+    cell, edge = 0.25, {k: _road_edge(col, k) for k in ("grass", "sand")}
     while True:
         new = {}
         for k in ("grass", "sand"):
@@ -341,7 +580,11 @@ def shrink_grass(out_dir, max_verts, log=print):
             if not len(V):
                 new[k] = (V, T)
                 continue
-            key = np.floor(V / cell).astype(np.int64)
+            # the grass's own edge along the road stays on a finer grid: joined in cells of 3 m it drew back from the road by up to
+            # 1.7 m and left a strip without ground beside it (Le Mans: over 3 km of the lap)
+            fine = min(cell, max(0.5, cell / 7))
+            key = np.c_[np.floor(V / cell), np.zeros(len(V))].astype(np.int64)
+            key[edge[k]] = np.c_[np.floor(V[edge[k]] / fine), np.ones(int(edge[k].sum()))].astype(np.int64)
             _, inv, cnt = np.unique(key, axis=0, return_inverse=True, return_counts=True)
             inv = inv.ravel()
             NV = np.zeros((len(cnt), 3), np.float64)
@@ -353,9 +596,10 @@ def shrink_grass(out_dir, max_verts, log=print):
             used, NT = np.unique(NT, return_inverse=True)
             new[k] = face_up(NV[used].astype(np.float32), NT.reshape(-1, 3).astype(np.int32))
         n = sum(len(v) for v, _ in new.values())
-        if n + 4 <= max_verts:
+        if n + 4 <= max_verts * 0.95:                       # the rest is for _put_back
             break
-        cell *= 1.3
+        cell *= 1.15
+    n += _put_back(col, new, edge, max_verts - 4 - n)
     for k, (V, T) in new.items():
         col[k + "_v"], col[k + "_t"] = V, T
     np.savez_compressed(p, **col)

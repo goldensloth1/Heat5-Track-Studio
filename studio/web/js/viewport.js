@@ -87,7 +87,7 @@ export class Viewport {
     this.opt = { notGame: false, track: true, wire: false, shade: 'tex' };   // shade: tex | surf | phys
     this.keys = new Set();
 
-    const r = this.renderer = new THREE.WebGLRenderer({ antialias: true, logarithmicDepthBuffer: true, preserveDrawingBuffer: true });
+    const r = this.renderer = new THREE.WebGLRenderer({ antialias: true, logarithmicDepthBuffer: true, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
     r.setPixelRatio(Math.min(devicePixelRatio, 2));
     // raw colours end to end, as v1 and the source games draw: textures, sky and overlays are not colour-managed
     r.outputColorSpace = THREE.LinearSRGBColorSpace;
@@ -177,10 +177,30 @@ export class Viewport {
     new ResizeObserver(() => this.resize()).observe(el);
     this.resize();
     this.clock = new THREE.Clock();
-    r.setAnimationLoop(() => this._frame());
+    // The view is drawn at full speed only while something happens: any input, data arriving, the camera still gliding. Otherwise twice a
+    // second: a still picture of a big track kept the graphics card busy all the time, also during a build and behind a running game.
+    this._awake = 0;
+    for (const e of ['pointermove', 'pointerdown', 'pointerup', 'wheel', 'keydown', 'keyup', 'input', 'change', 'focus', 'resize'])
+      addEventListener(e, () => this.wake(), { capture: true, passive: true });
+    THREE.DefaultLoadingManager.onLoad = THREE.DefaultLoadingManager.onProgress = () => this.wake();
+    r.setAnimationLoop(() => this._tick());
+  }
+
+  wake(ms = 1500) { this._awake = Math.max(this._awake, performance.now() + ms); }
+
+  _tick() {
+    const now = performance.now();
+    if (now > this._awake && !this.keys.size && now - (this._drawn || 0) < 500) return;
+    this._drawn = now;
+    const e = this.camera.matrixWorld.elements, was = this._camWas || (this._camWas = new Float64Array(17));
+    this._frame();
+    let moved = Math.abs(this.camera.zoom - was[16]) > 1e-6;
+    for (let i = 0; i < 16; i++) if (Math.abs(e[i] - was[i]) > 1e-5) moved = true;
+    if (moved) { for (let i = 0; i < 16; i++) was[i] = e[i]; was[16] = this.camera.zoom; this.wake(300); }
   }
 
   resize() {
+    this.wake();
     const w = this.el.clientWidth || 1, h = this.el.clientHeight || 1;
     this.renderer.setSize(w, h);
     this.persp.aspect = w / h;
@@ -192,6 +212,7 @@ export class Viewport {
 
   // ---------------------------------------------------------------- views: perspective / top / front / side
   setView(v) {
+    this.wake();
     this.stopView();
     const t = this.controls.target.clone();
     if (this.view === 'persp') this._perspOffset = this.persp.position.clone().sub(t);
@@ -434,6 +455,7 @@ export class Viewport {
   // ---------------------------------------------------------------- applying document changes
   // Called after the page's copy of the scene changed: changes = [{doc, path}] (already applied to this.doc).
   changed(changes) {
+    this.wake();
     const nodes = new Set(), mats = new Set();
     let rebuild = false;
     for (const c of changes) {

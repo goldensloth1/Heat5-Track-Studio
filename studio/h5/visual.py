@@ -28,6 +28,7 @@ from scipy.ndimage import gaussian_filter
 from PIL import Image
 
 from .. import paths
+from ..core import machine
 from ..importers.nr2003.mip import GLOW_PEAK
 from .common import Ground, dir_to_h5, lin_to_srgb, pow2, srgb_to_lin, to_h5, write_dds, write_rgba
 from .. import aclayers as AL
@@ -37,6 +38,8 @@ MAX_V = 65000
 DOUBLE = 4.594794                   # Unity's MULX2 factor in a linear project
 ROAD_LIN = (0.06, 0.09)
 SPEC = 0.04                          # what a non-metal reflects: the colour of the gloss maps, read by the specular shader (as metalness it is next to none)
+TEX_GB = 4.0                     # memory one 4096 x 4096 picture may need while it is made (measured: 1.3 GB a plain road picture, 4.3 GB
+#                                  a layered one, 16 float copies of 0.27 GB); smaller ones by their area, see TexWriter.add
 CAP = dict(albedo=2048, road=4096, normal=1024, detail=1024)     # road: the source's own resolution (Spa asph 1024 x 4096)
 
 
@@ -78,13 +81,14 @@ def flat_normals(P, T):
 class TexWriter:
     """DDS cache: a texture is rewritten only when its source or recipe changes (stem carries a hash)."""
 
-    def __init__(self, folder, log):
+    def __init__(self, folder, log, most=8):
         self.folder, self.log = folder, log
         os.makedirs(folder, exist_ok=True)
         self.kinds = {}
         self.args = {}
         self.makes = {}              # stem -> the function that makes its picture
         self.n_new = 0
+        self.tasks = machine.Tasks(0.5, most)         # pictures are made and packed side by side; finish() waits for them
 
     def add(self, key, kind, make, raw=False, cap=None, alpha_test=False, foliage=False, hold=0.0):
         stem = re.sub(r"\W+", "_", key)[:60] + "_" + hashlib.md5(repr((key, kind, raw, cap, alpha_test)).encode()).hexdigest()[:8]
@@ -95,24 +99,37 @@ class TexWriter:
         self.args[stem] = dict(kind=kind, raw=raw, cap=cap, alpha_test=alpha_test, foliage=foliage)
         path = os.path.join(self.folder, stem + ".DDS")
         if not os.path.exists(path):
-            a = make()
-            im = Image.fromarray((np.clip(a, 0, 1) * 255 + 0.5).astype(np.uint8), "RGBA")
-            c = cap or CAP.get(kind, 2048)
-            w, h = pow2(im.width, c), pow2(im.height, c)
-            if (w, h) != im.size:
-                im = im.resize((w, h), Image.LANCZOS)
-            tmp = path + ".tmp"
-            if raw:
-                write_rgba(im, tmp)
-            elif kind == "albedo_a":
-                write_dds(im, tmp, "DXT5", alpha_test=alpha_test, foliage=foliage)
-            elif kind in ("normal", "mg"):
-                write_dds(im, tmp, "DXT5")
-            else:
-                write_dds(im.convert("RGB").convert("RGBA"), tmp, "DXT1", hold=hold)
-            os.replace(tmp, path)
             self.n_new += 1
+            side = min(cap or CAP.get(kind, 2048), 4096) / 4096.0
+            self.tasks.run(lambda: self._write(path, kind, make, raw, cap, alpha_test, foliage, hold), max(TEX_GB * side * side, 0.3))
         return stem
+
+    def finish(self):
+        """wait for every picture still being made"""
+        self.tasks.finish()
+
+    def stop(self):
+        """nothing more is made (the build failed or is done)"""
+        self.tasks.stop()
+
+    @staticmethod
+    def _write(path, kind, make, raw, cap, alpha_test, foliage, hold):
+        a = make()
+        im = Image.fromarray((np.clip(a, 0, 1) * 255 + 0.5).astype(np.uint8), "RGBA")
+        c = cap or CAP.get(kind, 2048)
+        w, h = pow2(im.width, c), pow2(im.height, c)
+        if (w, h) != im.size:
+            im = im.resize((w, h), Image.LANCZOS)
+        tmp = path + ".tmp"
+        if raw:
+            write_rgba(im, tmp)
+        elif kind == "albedo_a":
+            write_dds(im, tmp, "DXT5", alpha_test=alpha_test, foliage=foliage)
+        elif kind in ("normal", "mg"):
+            write_dds(im, tmp, "DXT5")
+        else:
+            write_dds(im.convert("RGB").convert("RGBA"), tmp, "DXT1", hold=hold)
+        os.replace(tmp, path)
 
 
 def _png(pr, rel):
@@ -170,13 +187,29 @@ def road_materials(pr, y_off, col, log):
 
 
 def build(pr, out_dir, log=print):
+    import gc
+    for most in (8, 1):
+        tw = TexWriter(os.path.join(out_dir, "vis", "tex"), log, most)
+        try:
+            return _build(pr, out_dir, tw, log)
+        except MemoryError:
+            if most == 1:
+                raise
+        finally:
+            tw.stop()
+        # the pictures and the rest of the step together were too much: again, one picture at a time (those made already are kept)
+        del tw
+        gc.collect()
+        log("  not enough memory to make several pictures at once: going on one at a time (slower)")
+
+
+def _build(pr, out_dir, tw, log):
     t0 = time.time()
     d = pr.d
     meta = json.load(open(os.path.join(out_dir, "collision.json")))
     y_off = meta["y_off"]
     col = np.load(os.path.join(out_dir, "collision.npz"))
     vis = os.path.join(out_dir, "vis")
-    tw = TexWriter(os.path.join(vis, "tex"), log)
     road, asphalt = road_materials(pr, y_off, col, log)
     from . import dirt
     dirt_on = dirt.is_dirt(pr.d)
@@ -198,6 +231,8 @@ def build(pr, out_dir, log=print):
                 k = _kn5().read(f, with_texture_data=True)
                 kn5cache[f] = ({t["name"]: t.get("data") for t in k["textures"]}, {x["name"]: x for x in k["materials"]})
                 log(f"  re-read {src['file']} for normal maps / layers")
+            except MemoryError:                # not "plain textures": the step stops with the out-of-memory message
+                raise
             except Exception as e:
                 log(f"  {src['file']}: {e} (plain textures)")
                 kn5cache[f] = ({}, {})
@@ -206,6 +241,11 @@ def build(pr, out_dir, log=print):
 
     def kimg(tex, name):
         return np.asarray(TI.open_image(tex[name]).convert("RGBA"), np.float32) / 255
+
+    def later(tex, name):
+        """kimg when the picture is really made: a rebuild whose textures are all there decodes nothing, and pictures waiting for
+        their turn take no memory"""
+        return lambda: kimg(tex, name)
 
     bad_tex = {}
 
@@ -224,6 +264,7 @@ def build(pr, out_dir, log=print):
     ground = ground_materials(pr, road)
     materials = {}
     main_fn = {}               # cut-out materials: key -> the picture's make function (trees.py cuts its trees from it)
+    doms = {}                  # layered AC materials: which layer shows at each point of the mask
     ml_zones = {}              # layered AC materials: key -> (layers, mask image, kn5 textures)
     for key, m in d["materials"].items():
         is_road = key in road
@@ -304,7 +345,7 @@ def build(pr, out_dir, log=print):
                     # each with its own live detail tiled over the ground
                     o["main"] = tw.add(f"{src_key(m)}_mlbake2{'_asph' if is_asph else ''}", "albedo", ml_main(tex, L, is_asph, is_road),
                                        raw=is_asph, cap=CAP["road"] if is_road else 2048)
-                    ml_zones[key] = (L, AL.decode(tex, L["mask"]), tex)
+                    ml_zones[key] = (L, (AL.decode(tex, L["mask"]) * 255 + 0.5).astype(np.uint8), tex)      # bytes: as floats 1 GB (Zolder)
                 else:
                     at = "_AT" in sh
                     if at and "MultiMap" in sh and kind == "opaque":
@@ -321,17 +362,17 @@ def build(pr, out_dir, log=print):
                 nm = None                 # txDetailNM is a detail normal map (tiled with the detail: the zones below), not a base normal
             elif "MultiMap" in sh and ok(tex, tx.get("txDetail")) and p.get("useDetail", 1.0) > 0:
                 mu = p.get("detailUVMultiplier", 1.0)
-                o["detail"] = tw.add(f"{src_key(m)}_{tx['txDetail']}_grainc", "detail", grain(kimg(tex, tx["txDetail"]), 1.0))
+                o["detail"] = tw.add(f"{src_key(m)}_{tx['txDetail']}_grainc", "detail", grain(later(tex, tx["txDetail"]), 1.0))
                 o["detail_st"] = [mu, mu, 0, 0]
                 dn = tx.get("txNormalDetail") if "NMDetail" in sh else None
                 if mu > 0 and ok(tex, dn) and p.get("detailNormalBlend", 1.0) > 0:
-                    o["detail_normal"] = tw.add(f"{src_key(m)}_{dn}_dn", "normal", normal_img(kimg(tex, dn)), cap=CAP["normal"])
+                    o["detail_normal"] = tw.add(f"{src_key(m)}_{dn}_dn", "normal", normal_img(later(tex, dn)), cap=CAP["normal"])
                     o["detail_bump"] = 0.5 * min(p.get("detailNormalBlend", 1.0), 1.0)
                 elif mu > 0 and key in ground:
-                    o["detail_normal"] = tw.add(f"{src_key(m)}_{tx['txDetail']}_hn", "normal", relief(kimg(tex, tx["txDetail"])), cap=CAP["normal"])
+                    o["detail_normal"] = tw.add(f"{src_key(m)}_{tx['txDetail']}_hn", "normal", relief(later(tex, tx["txDetail"])), cap=CAP["normal"])
                     o["detail_bump"] = 0.5
             if nm:
-                o["normal"] = tw.add(f"{src_key(m)}_{nm}_n", "normal", normal_img(kimg(tex, nm)), cap=2048 if is_road else CAP["normal"])
+                o["normal"] = tw.add(f"{src_key(m)}_{nm}_n", "normal", normal_img(later(tex, nm)), cap=2048 if is_road else CAP["normal"])
                 o["bump"] = 0.35 if is_road else 0.6
             if p.get("ksEmissive", 0.0) > 0 and o["main"]:
                 o["emis"] = o["main"]
@@ -368,7 +409,7 @@ def build(pr, out_dir, log=print):
         sm = o["glossiness"]
         gm = None
         if km is not None and "MultiMap" in sh and ok(tex, tx.get("txMaps")):          # AC's gloss per texel (red = strength, green = gloss)
-            gm = tw.add(f"{src_key(m)}_{tx['txMaps']}_ms{int(round(sm * 100)):02d}", "mg", gloss_img(kimg(tex, tx["txMaps"]), sm), cap=1024)
+            gm = tw.add(f"{src_key(m)}_{tx['txMaps']}_ms{int(round(sm * 100)):02d}", "mg", gloss_img(later(tex, tx["txMaps"]), sm), cap=1024)
         o["ms"] = gm or tw.add(f"TS_ms{int(round(sm * 100)):02d}", "mg", lambda sm=sm: np.dstack([np.full((4, 4, 3), SPEC),
                                                                                               np.full((4, 4), sm)]).astype(np.float32))
         o["ground"] = key in ground
@@ -384,6 +425,7 @@ def build(pr, out_dir, log=print):
         materials[key] = o
         if key in ml_zones:
             L, mask, tex_ = ml_zones[key]
+            mask = mask.astype(np.float32) / 255
             for c in range(4):
                 if not L["det"][c]:
                     continue
@@ -393,15 +435,15 @@ def build(pr, out_dir, log=print):
                 if mu > 0 and o["kind"] in ("opaque", "detail"):
                     w = round(AL.zone_share(mask, L, c), 2)
                     z["detail"] = tw.add(f"{src_key(m)}_{L['det'][c]}_zgrainc{w:.2f}{'_asph' if is_asph else ''}", "detail",
-                                         grain(AL.decode(tex_, L["det"][c]), max(w, 0.05)), raw=is_asph)
+                                         grain(lambda t=tex_, n=L["det"][c]: AL.decode(t, n), max(w, 0.05)), raw=is_asph)
                     z["detail_st"] = [mu, mu, 0, 0]
                     z["uvsec"] = 1.0              # detail UVs = uv1 = world x / z in metres
                     z["kind"] = "detail"
                     if L["nm"]:
-                        z["detail_normal"] = tw.add(f"{src_key(m)}_{L['nm']}_dn", "normal", normal_img(AL.decode(tex_, L["nm"])), cap=CAP["normal"])
+                        z["detail_normal"] = tw.add(f"{src_key(m)}_{L['nm']}_dn", "normal", normal_img(lambda t=tex_, n=L["nm"]: AL.decode(t, n)), cap=CAP["normal"])
                         z["detail_bump"] = 0.5
                     elif key in ground:
-                        z["detail_normal"] = tw.add(f"{src_key(m)}_{L['det'][c]}_hn", "normal", relief(AL.decode(tex_, L["det"][c])), cap=CAP["normal"])
+                        z["detail_normal"] = tw.add(f"{src_key(m)}_{L['det'][c]}_hn", "normal", relief(lambda t=tex_, n=L["det"][c]: AL.decode(t, n)), cap=CAP["normal"])
                         z["detail_bump"] = 0.5 * max(w, 0.3)
                 else:
                     z["detail"] = None
@@ -436,8 +478,10 @@ def build(pr, out_dir, log=print):
         U = np.asarray(uv, np.float64) if uv is not None else np.zeros((len(P), 2))
         if mk in ml_zones:
             # layered material: each triangle goes to the zone of the layer that dominates the mask at its UV centre
-            L, mask, _ = ml_zones[mk]
-            dom = AL.dominant(mask, L)
+            if mk not in doms:                   # once per material: 4000 objects may share it
+                L, mask, _ = ml_zones[mk]
+                doms[mk] = AL.dominant(mask.astype(np.float32) / 255, L).astype(np.int8)
+            dom = doms[mk]
             uvc = U[T].mean(1)
             mh, mw = dom.shape
             zc = dom[np.floor(np.mod(uvc[:, 1], 1.0) * mh).astype(np.int64).clip(0, mh - 1),
@@ -458,6 +502,7 @@ def build(pr, out_dir, log=print):
     lift_dark(groups, materials, ground, d, col, y_off, tw, log)
     coarse_grain(groups, materials, ground, d, col, y_off, tw, log)
     seen_from_the_track(groups, materials, d, col, y_off, log)
+    tw.finish()
     meshes = []
     for key, parts in groups.items():
         mm = materials[key]
@@ -634,6 +679,41 @@ def lifted(make, g):
     return f
 
 
+def seen_there(C, N, back, k, near, at_once=3_000_000):
+    """Which of the points k (-> positions in k) have, within near of them, a face that shows from both sides or one that looks the other way.
+    Never more than at_once neighbours in the memory: where thousands of tiny faces stand in one spot, all of them listed for each other
+    took more than 9 GB (Zolder 2017, 2026-12-24)."""
+    from scipy.spatial import cKDTree
+    yes = np.zeros(len(k), bool)
+    if back.any():
+        yes = cKDTree(C[back]).query(C[k], distance_upper_bound=near)[0] <= near
+    one = np.where(~back)[0]                                 # the others can only count by the way they look
+    if not len(one):
+        return np.where(yes)[0]
+    tree, No = cKDTree(C[one]), N[one]
+    few = min(12, len(one))
+    left = np.where(~yes)[0]
+    for a in range(0, len(left), 50000):                     # the nearest few settle nearly all
+        i = left[a:a + 50000]
+        dist, j = tree.query(C[k[i]], k=np.arange(1, few + 1), distance_upper_bound=near)
+        ok = np.isfinite(dist)
+        yes[i] = (ok & (np.einsum("ijk,ik->ij", No[np.where(ok, j, 0)], N[k[i]]) < -0.3)).any(1)
+    left = np.where(~yes)[0]
+    if not len(left):
+        return np.where(yes)[0]
+    many = tree.query_ball_point(C[k[left]], near, return_length=True)
+    left, many = left[many > few], many[many > few]
+    a = 0
+    while a < len(left):
+        b = a + max(1, int(np.searchsorted(np.cumsum(many[a:a + 100000]), at_once, "right")))
+        got = tree.query_ball_point(C[k[left[a:b]]], near)
+        row = np.repeat(np.arange(len(got)), [len(g) for g in got])
+        hits = (No[np.concatenate([np.asarray(g, np.int64) for g in got])] * N[k[left[a:b]]][row]).sum(1) < -0.3
+        yes[left[a:b]] = np.bincount(row, hits, minlength=len(got)) > 0
+        a = b
+    return np.where(yes)[0]
+
+
 def seen_from_the_track(groups, materials, d, col, y_off, log, reach=45.0, near=0.9):
     """Every wall a car can hit must be seen from the car. Heat 5 draws a face from its front only, while the walls are solid from both
     sides: a barrier whose drawn faces all look away from the track is an invisible wall (every NR2003 track imported until 1.0.10 had
@@ -691,12 +771,22 @@ def seen_from_the_track(groups, materials, d, col, y_off, log, reach=45.0, near=
         return 0
     # ... and nothing drawn right there that looks that way
     k = np.where(behind)[0]
-    all_ = cKDTree(C)
     lone = np.ones(len(k), bool)
-    for a in range(0, len(k), 20000):
-        for i, q in enumerate(all_.query_ball_point(C[k[a:a + 20000]], near)):
-            c = k[a + i]
-            lone[a + i] = not (back[q] | (N[q] @ N[c] < -0.3)).any()
+    # one piece per 0.1 m and direction speaks for the others there (half of Zolder's 3.9 M pieces are copies of another)
+    c = np.c_[np.floor(C / 0.1), np.round(N / 0.1), back].astype(np.int64)
+    c -= c.min(0)
+    w = c.max(0) + 1
+    if np.prod(w.astype(float)) < 1.8e19:
+        h = np.zeros(len(c), np.uint64)
+        for i in range(c.shape[1]):
+            h = h * np.uint64(w[i]) + c[:, i].astype(np.uint64)
+        _, first, inv = np.unique(h, return_index=True, return_inverse=True)
+        q, at = np.unique(inv[k], return_inverse=True)
+        yes = np.zeros(len(q), bool)
+        yes[seen_there(C[first], N[first], back[first], q, near)] = True
+        lone = ~yes[at]
+    else:
+        lone[seen_there(C, N, back, k, near)] = False
     add = np.unique(S[k[lone]], axis=0)
     for i in np.unique(add[:, 0]):
         key, part = todo[int(i)]
@@ -860,9 +950,15 @@ def ground_materials(pr, road):
     return out
 
 
-def gloss_img(a, sm):
+def _now(a):
+    """a picture, or the function that reads it"""
+    return a() if callable(a) else a
+
+
+def gloss_img(a_, sm):
     """AC's txMaps -> smoothness in alpha: the material's own value on average, more and less where the map says so"""
     def f():
+        a = _now(a_)
         r = np.sqrt(np.clip(a[..., 0] * a[..., 1], 0, 1))
         r = np.ones_like(r) if r.mean() < 0.02 else np.clip(r / r.mean(), 0, 3)
         z = np.full_like(r, SPEC)
@@ -874,7 +970,7 @@ def relief(a, normal=0.16):
     """a normal map out of a detail picture: its light grains stand up, the dark gaps lie low (tiles like the picture does)"""
     def f():
         from scipy.ndimage import gaussian_filter
-        h = gaussian_filter(a[..., :3].mean(-1), 0.7, mode="wrap")
+        h = gaussian_filter(_now(a)[..., :3].mean(-1), 0.7, mode="wrap")
         dx, dy = np.roll(h, -1, 1) - np.roll(h, 1, 1), np.roll(h, -1, 0) - np.roll(h, 1, 0)
         k = normal / max(float(np.sqrt((dx ** 2 + dy ** 2).mean() / 2)), 1e-5)
         x, y = np.clip(-dx * k, -0.8, 0.8), np.clip(-dy * k, -0.8, 0.8)
@@ -907,7 +1003,7 @@ def grain(g_rgba, w):
     """MULX2 grain around 1.0 (Laguna Seca ls_visual grain_job): AC's colour factor in sRGB is 1 + w (g / mean(g) - 1); linear ~ ^2.2;
     Standard multiplies detail x 4.59 in a linear project, so the mean maps to neutral."""
     def f():
-        g = g_rgba[..., :3]
+        g = _now(g_rgba)[..., :3]
         fs = np.clip(1 + w * (g / np.maximum(g.mean((0, 1)), 1e-2) - 1), 0, None)      # each channel round its own mean: the colour stays
         lin = fs ** 2.2
         r = np.clip(lin / np.maximum(lin.mean((0, 1)), 1e-4), 0, 4) / DOUBLE
@@ -989,8 +1085,9 @@ def kn5_main(tex, diffuse, detail, alpha_src, kind, is_asph, kimg):
     return f
 
 
-def normal_img(a):
+def normal_img(a_):
     def f():
+        a = _now(a_)
         x, y = a[..., 0].copy(), a[..., 1].copy()
         return np.stack([np.ones_like(x), y, np.zeros_like(x), x], -1)
     return f

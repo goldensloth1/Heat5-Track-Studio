@@ -17,7 +17,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import __version__, paths
-from .core import validate
+from .core import machine, validate
 from .core.project import Project, ProjectError, StaleError, LockedError
 from .core.fsutil import read_json
 
@@ -66,8 +66,13 @@ def run_job(title, fn):
 
     def target():
         try:
-            job.result = fn(job)
+            with machine.Background():             # behind whatever else runs on the PC, and no sleep mode half way
+                job.result = fn(job)
             job.status = "done"
+        except MemoryError as e:   # the limit of machine.guard(): the step stops, the PC does not
+            job.error = machine.out_of_memory(e)
+            job.log(traceback.format_exc())
+            job.status = "failed"
         except Exception as e:     # reported to the page; the server stays up
             job.error = f"{type(e).__name__}: {e}"
             job.log(traceback.format_exc())
@@ -153,6 +158,29 @@ def library(refresh=False):
     from .sources import library as L
     return L.scan(ac_extra=s.get("ac_extra_dirs") or [], nr_roots=s.get("nr2003_roots") or [],
                   project_dirs=[projects_dir(), s.get("v1_projects_dir") or ""], cache_file=cache)
+
+
+PREVIEW_GB = 2.5            # what a track's pictures may take on the graphics card (4 GB cards are common)
+_PREVIEW_CAP = {}
+
+
+def preview_cap(pr):
+    """The longest side of the editor's pictures for this project: 2048, smaller on a track with so many large ones that they would fill
+    the graphics card. The build always takes the full ones."""
+    refs = sorted({r for m in (pr.scene.get("materials") or {}).values() for r in (m.get("tex") or {}).values() if r})
+    key = (pr.folder, len(refs))
+    if key not in _PREVIEW_CAP:
+        from PIL import Image
+        size = []
+        for r in refs:
+            try:
+                with Image.open(pr.store.path("tex", r)) as im:             # reads the header only
+                    size.append(im.size)
+            except Exception:                                               # an odd kind: as if it were a large one
+                size.append((1024, 1024))
+        need = lambda c: sum(w * h * min(1.0, c / max(w, h, 1)) ** 2 for w, h in size) * 4 * 4 / 3 / 2 ** 30
+        _PREVIEW_CAP[key] = next((c for c in (2048, 1024) if need(c) <= PREVIEW_GB), 512)
+    return _PREVIEW_CAP[key]
 
 
 def texture_preview(pr, ref, size, ch=None):
@@ -825,7 +853,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not SAFE_REF.match(ref) or not pr.store.has("tex", ref):
                     return self._send(404, {"error": "no such texture"})
                 size = int((q.get("max") or ["1024"])[0])
-                return self._file(texture_preview(pr, ref, size, (q.get("ch") or [None])[0]), "image/png", cache=True)
+                return self._file(texture_preview(pr, ref, min(size, preview_cap(pr)), (q.get("ch") or [None])[0]), "image/png", cache=True)
             if what == "layouts":
                 from .core import layouts as LY
                 return self._send(200, {"layouts": LY.layouts_of(projects_dir(), pid)})
@@ -1126,6 +1154,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def serve(port=0):
+    machine.guard()                # no step can take more memory than the PC has
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     httpd.daemon_threads = True
     t = threading.Thread(target=httpd.serve_forever, daemon=True)

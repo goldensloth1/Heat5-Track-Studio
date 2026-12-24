@@ -910,7 +910,7 @@ async function showIssues() {
     b.disabled = true; b.textContent = 'Repairing…';
     try {
       const r = await post(`/api/p/${S.pid}/repair`, { fix: F[+b.dataset.fix].fix });
-      if (r.op) { play(r.op.ch, false); toast(r.op.label); }
+      if (r.op) { play(r.op.ch, false); toast(r.op.label); } else toast('Nothing left to change here');
       setHistory(r.history);
     } catch (e) { toast(e.message, true); }
     showIssues();

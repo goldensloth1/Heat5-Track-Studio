@@ -856,15 +856,35 @@ def import_nr2003(store, folder, pid=None, log=print):
     if stalls and lap:
         S = np.array([[s[0] % lap, s[1], s[2] if len(s) > 2 else 0.0] for s in stalls])
         if len(S) < MIN_STALLS:
-            # NASCAR 26 fields need a stall per car: same stall row (dlong span, dlat), more stalls closer together
+            # a full field needs a stall per car. The track's own stay where they are painted, more follow in the row's gaps and at its
+            # ends at the same spacing, on the pit road; a row too tight or a pit road too short for that is laid out evenly instead
             d0 = S[0, 0]
             rel = row_offsets(S[:, 0], lap)                              # signed offsets from stall 0 (the row may wrap S/F)
-            a_, b_ = rel.min(), rel.max()
-            dl = np.linspace(b_, a_, MIN_STALLS) if rel[-1] < rel[0] else np.linspace(a_, b_, MIN_STALLS)
-            S = np.stack([np.mod(d0 + dl, lap), np.interp(dl, np.sort(rel), S[np.argsort(rel), 1]),
-                          np.interp(dl, np.sort(rel), S[np.argsort(rel), 2])], -1)
-            log(f"pit stalls: {len(stalls)} in track.ini -> {MIN_STALLS} along the same row ({abs(b_ - a_) / (MIN_STALLS - 1):.1f} m apart)")
-        d["pit"]["stalls"] = slots(S)
+            o = np.argsort(rel)
+            q = rel[o]
+            a_, b_ = q[0], q[-1]
+            pitch = min(float(np.median(np.diff(q))), 9.0) if len(q) > 2 else 0.0
+            lo_, hi_ = a_ - 0.25 * lap, b_ + 0.25 * lap
+            if None not in (INI.num(pl, "pit_lane_start_dlong", None), INI.num(pl, "pit_lane_end_dlong", None)):
+                lo_ = a_ - (d0 + a_ - INI.num(pl, "pit_lane_start_dlong", None)) % lap
+                hi_ = b_ + (INI.num(pl, "pit_lane_end_dlong", None) - d0 - b_) % lap
+            new = G.more_in_row(q, MIN_STALLS, pitch, lo_ + 5.0, hi_ - 5.0) if pitch >= 5.5 and hi_ - lo_ < 0.95 * lap else []
+            n_own = len(q)
+            if n_own + len(new) >= MIN_STALLS:
+                dl = np.r_[q, new]
+                own = np.r_[np.ones(n_own, bool), np.zeros(len(new), bool)]
+                k = np.argsort(dl)
+                k = k[::-1] if rel[-1] < rel[0] else k
+                dl, own = dl[k], own[k]
+                log(f"pit stalls: {n_own} in track.ini, {len(new)} more in the same row ({pitch:.1f} m apart)")
+            else:
+                dl = np.linspace(b_, a_, MIN_STALLS) if rel[-1] < rel[0] else np.linspace(a_, b_, MIN_STALLS)
+                own = np.zeros(MIN_STALLS, bool)
+                log(f"pit stalls: {n_own} in track.ini -> {MIN_STALLS} along the same row ({abs(b_ - a_) / (MIN_STALLS - 1):.1f} m apart)")
+            S = np.stack([np.mod(d0 + dl, lap), np.interp(dl, q, S[o, 1]), np.interp(dl, q, S[o, 2])], -1)
+        else:
+            own = np.ones(len(S), bool)
+        d["pit"]["stalls"] = [x if k else dict(x, added=True) for x, k in zip(slots(S), own)]
         log(f"pit stalls: {len(stalls)}")
     grid = INI.stalls(cfg.get("starting_grid_0", {}))
     if grid and lap:

@@ -12,6 +12,7 @@ from ..core.fsutil import read_json, write_json
 
 AC_APPID = "244210"
 MI = 1609.344
+CACHE_V = 2                 # the list's saved entries: 2 = layouts with an AI line first (1.0.12)
 
 
 # ---------------------------------------------------------------- Steam / folders
@@ -173,11 +174,21 @@ def scan_ac_track(folder):
             "kind": "oval" if ("oval" in tags or "nascar" in tags or re.search(r"speedway|oval", name, re.I)) else "road",
             "preview": prev if os.path.exists(prev) else None,
             "outline": os.path.join(d, "outline.png") if os.path.exists(os.path.join(d, "outline.png")) else None,
-            "has_ai": os.path.exists(os.path.join(folder, lid or "", "ai", "fast_lane.ai")) or
-                      os.path.exists(os.path.join(folder, "ai", "fast_lane.ai")),
+            "has_ai": _has_line(folder, lid),
         })
+    # a drift course with an empty AI file came first by its name (Road Atlanta 2022) and was the one offered: circuits with a line first
+    out.sort(key=lambda x: not x["has_ai"])
     return {"game": "ac", "id": base, "path": os.path.abspath(folder), "name": out[0]["name"], "layouts": out,
             "kn5_mb": _folder_size_mb(folder)}
+
+
+def _has_line(folder, layout):
+    """A layout's own ai folder, else the track's; a file of a few bytes holds no line."""
+    for d in (os.path.join(folder, layout or "", "ai"), os.path.join(folder, "ai")):
+        p = os.path.join(d, "fast_lane.ai")
+        if os.path.exists(p):
+            return os.path.getsize(p) > 400
+    return False
 
 
 def _int(v):
@@ -281,7 +292,7 @@ def scan(ac_extra=(), nr_roots=(), project_dirs=(), cache_file=None):
             return None
         k = os.path.normcase(folder)
         c = cache.get(k)
-        if c and c.get("mtime") == mt:
+        if c and c.get("mtime") == mt and c.get("v") == CACHE_V:
             new_cache[k] = c
             return c["entry"]
         try:
@@ -289,7 +300,7 @@ def scan(ac_extra=(), nr_roots=(), project_dirs=(), cache_file=None):
         except Exception as ex:  # one broken track must not hide the rest
             e = {"game": "?", "id": os.path.basename(folder), "path": folder, "name": os.path.basename(folder), "layouts": [],
                  "error": str(ex)}
-        new_cache[k] = {"mtime": mt, "entry": e}
+        new_cache[k] = {"v": CACHE_V, "mtime": mt, "entry": e}
         return e
 
     for d in ac_dirs:

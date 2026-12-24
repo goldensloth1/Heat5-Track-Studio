@@ -87,7 +87,7 @@ def fingerprints(pr, out):
     info = d.get("info") or {}
     vis = os.path.join(out, "vis")
     return {
-        "collision": _fp(_code("collision", "common"), d.get("objects"), d.get("meshes"), d.get("surfaces"),
+        "collision": _fp(_code("collision", "common", "walls", "solid", "seal", "reach"), d.get("objects"), d.get("meshes"), d.get("surfaces"),
                          se.get("terrain_fill"), se.get("h5_multilevel"), _coarse((d.get("line") or {}).get("points")),
                          _coarse((d.get("pit") or {}).get("lane"))),
         "art": _fp(_code("visual", "common", "trees"), _code("../aclayers"), se.get("trees_3d"), _coarse((d.get("line") or {}).get("points")), DIRT.is_dirt(d), d.get("objects"), d.get("meshes"), d.get("materials"), d.get("surfaces"),
@@ -168,8 +168,11 @@ def choose_base(d, counts, log=print):
     have = counts.get("grass", 0) + counts.get("sand", 0) + 4
     fits = [(r, room) for r, room in fits if room > 0]
     if not fits:
-        raise RuntimeError(f"no base track has room for this track's road and walls ({need} colliders): hide or simplify "
-                           "collision meshes (Surfaces step)")
+        fixed = need - max(1 if have > 4 else 0, math.ceil(have / CHUNK))
+        most = max((DN.get(r["id"])["noncvx_colliders"] for r in ranked), default=0)
+        raise RuntimeError(f"this track's road and walls alone need {fixed} colliders (their collision has "
+                           f"{sum(counts.get(k, 0) for k in ('road', 'berm', 'apron', 'wall'))} vertices), and the roomiest base track of "
+                           f"this kind has {most}: hide or simplify collision meshes (Surfaces step)")
     good = [(r, room) for r, room in fits if room >= have * 0.5]
     r, room = good[0] if good else max(fits, key=lambda x: x[1])
     return r["id"], room, (", ".join(r["why"]) or "closest fit") + "; grass collision simplified to fit"

@@ -10,54 +10,70 @@ HEIGHTS = (0.12, 0.35, 0.8)      # over the ground: a low chicane block (Gold Co
 
 
 class Walls:
+    """Every wall triangle is listed in the cells of a grid it lies over, in a grid coarse enough for it: at most MOST cells a triangle
+    (4 m cells, then 32 m, 256 m ...). In one grid of 4 m cells a single wall a few km long, standing askew to the axes, listed millions
+    of cells (see seal.Cover: that froze a PC)."""
+    MOST, GROW = 64, 8
+
     def __init__(self, V, T):
         P = np.asarray(V, np.float64)[np.asarray(T, np.int64)] if len(T) else np.zeros((0, 3, 3))
         n = np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0])
         ln = np.linalg.norm(n, axis=1)
         k = (ln > 1e-6) & (np.abs(n[:, 1]) < 0.9 * ln)
         self.P, self.n = P[k], n[k] / ln[k, None]
-        self.t = np.zeros(0, np.int64)
+        self.t, self.grids = np.zeros(0, np.int64), []
         if not len(self.P):
             return
         q = self.P[:, :, [0, 2]]
-        self.o = q.min((0, 1)) - 1.0
-        lo, hi = (np.floor((f - self.o) / CELL).astype(np.int64) for f in (q.min(1), q.max(1)))
-        self.w = int(hi[:, 0].max()) + 2
-        wx, cnt = hi[:, 0] - lo[:, 0] + 1, (hi - lo + 1).prod(1)
-        t = np.repeat(np.arange(len(q)), cnt)
-        j = np.arange(cnt.sum()) - np.repeat(np.cumsum(cnt) - cnt, cnt)
-        key = (lo[t, 1] + j // wx[t]) * self.w + lo[t, 0] + j % wx[t]
-        o = np.argsort(key, kind="stable")
-        self.t, self.key = t[o], key[o]
+        o = q.min((0, 1)) - 4096.0
+        qlo, qhi = q.min(1) - o, q.max(1) - o
+        left, cell = np.arange(len(q)), CELL
+        while len(left):
+            # in every cell within a quarter of a cell of its box: first() looks into the cells under points half a cell apart along a
+            # ray, and a ray that only clips the corner of a cell between two of them never looked into that cell (a 2.4 m wall 1.3 m
+            # ahead was not found; 5 in 2,000 random rays)
+            lo, hi = np.floor((qlo[left] - cell / 4) / cell).astype(np.int64), np.floor((qhi[left] + cell / 4) / cell).astype(np.int64)
+            cnt = (hi - lo + 1).prod(1)
+            fits = cnt <= self.MOST
+            if fits.any():
+                lo, hi, cnt, ids = lo[fits], hi[fits], cnt[fits], left[fits]
+                w = int(hi[:, 0].max()) + 2
+                wx = hi[:, 0] - lo[:, 0] + 1
+                t = np.repeat(np.arange(len(ids)), cnt)
+                j = np.arange(cnt.sum()) - np.repeat(np.cumsum(cnt) - cnt, cnt)
+                key = (lo[t, 1] + j // wx[t]) * w + lo[t, 0] + j % wx[t]
+                s = np.argsort(key, kind="stable")
+                self.grids.append((cell, o, w, ids[t[s]], key[s]))
+            left, cell = left[~fits], cell * self.GROW
+        self.t = np.concatenate([g[3] for g in self.grids])
 
     def first(self, O, D, reach):
         """distance along each ray (O + s D, D of length 1) to the first wall, inf when there is none within reach"""
         best = np.full(len(O), np.inf)
-        if not len(self.t):
-            return best
-        for f in np.arange(0.0, reach + CELL / 2, CELL / 2):
-            i = np.where(best > f - CELL)[0]
-            c = np.floor(((O[i] + D[i] * f)[:, [0, 2]] - self.o) / CELL).astype(np.int64)
-            ok = (c[:, 0] >= 0) & (c[:, 0] < self.w) & (c[:, 1] >= 0)
-            i, k = i[ok], (c[:, 1] * self.w + c[:, 0])[ok]
-            a = np.searchsorted(self.key, k, "left")
-            m = np.searchsorted(self.key, k, "right") - a
-            if not m.sum():
-                continue
-            r = np.repeat(np.arange(len(i)), m)
-            t = self.t[a[r] + np.arange(m.sum()) - np.repeat(np.cumsum(m) - m, m)]
-            r = i[r]
-            n, P = self.n[t], self.P[t]
-            dn = np.einsum("ij,ij->i", n, D[r])
-            with np.errstate(divide="ignore", invalid="ignore"):
-                s = np.einsum("ij,ij->i", n, P[:, 0] - O[r]) / dn
-            g = np.where((np.abs(dn) > 1e-3) & (s >= 0) & (s <= reach) & (s < best[r]))[0]
-            q = O[r[g]] + D[r[g]] * s[g, None]
-            inside = np.ones(len(g), bool)
-            for x, y in ((0, 1), (1, 2), (2, 0)):
-                e = P[g, y] - P[g, x]
-                inside &= np.einsum("ij,ij->i", np.cross(e, q - P[g, x]), n[g]) >= -0.01 * np.linalg.norm(e, axis=1)
-            np.minimum.at(best, r[g[inside]], s[g[inside]])
+        for cell, o, w, tris, key in self.grids:
+            for f in np.arange(0.0, reach + cell / 2, cell / 2):
+                i = np.where(best > f - cell)[0]
+                c = np.floor(((O[i] + D[i] * f)[:, [0, 2]] - o) / cell).astype(np.int64)
+                ok = (c[:, 0] >= 0) & (c[:, 0] < w) & (c[:, 1] >= 0)
+                i, k = i[ok], (c[:, 1] * w + c[:, 0])[ok]
+                a = np.searchsorted(key, k, "left")
+                m = np.searchsorted(key, k, "right") - a
+                if not m.sum():
+                    continue
+                r = np.repeat(np.arange(len(i)), m)
+                t = tris[a[r] + np.arange(m.sum()) - np.repeat(np.cumsum(m) - m, m)]
+                r = i[r]
+                n, P = self.n[t], self.P[t]
+                dn = np.einsum("ij,ij->i", n, D[r])
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    s = np.einsum("ij,ij->i", n, P[:, 0] - O[r]) / dn
+                g = np.where((np.abs(dn) > 1e-3) & (s >= 0) & (s <= reach) & (s < best[r]))[0]
+                q = O[r[g]] + D[r[g]] * s[g, None]
+                inside = np.ones(len(g), bool)
+                for x, y in ((0, 1), (1, 2), (2, 0)):
+                    e = P[g, y] - P[g, x]
+                    inside &= np.einsum("ij,ij->i", np.cross(e, q - P[g, x]), n[g]) >= -0.01 * np.linalg.norm(e, axis=1)
+                np.minimum.at(best, r[g[inside]], s[g[inside]])
         return best
 
 

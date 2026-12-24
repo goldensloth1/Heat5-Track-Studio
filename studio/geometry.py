@@ -406,9 +406,10 @@ class SurfaceGrid:
 
 
 def fill_stalls(lane, stalls, count=40, side=None):
-    """More pit stalls along the same row (NASCAR 26 fields need a stall per car): `count` stalls evenly by arc length along
-    the pit lane between the first and last existing stall, at their median distance beside the lane, facing along it.
-    lane: (N,3) entry -> exit, stalls: [{"p", "yaw"}]. Returns the new list (unchanged if it already has `count`)."""
+    """More pit stalls along the same row (a full field needs a stall per car), `count` in all. The track's own stay where they are
+    painted when a car fits between them (5.5 m), the new ones ({"added": True}) go into the row's gaps and on at its ends at the
+    same spacing; else, or when the lane is too short for that, evenly by arc length between the first and the last one, at their median
+    distance beside the lane. lane: (N,3) entry -> exit, stalls: [{"p", "yaw"}]. Returns the new list (unchanged if it already has `count`)."""
     lane = np.asarray(lane, np.float64)
     if len(stalls) >= count or len(lane) < 2 or len(stalls) < 2:
         return stalls
@@ -418,10 +419,18 @@ def fill_stalls(lane, stalls, count=40, side=None):
     t = tangents(lane, False)
     lft = left_of(t)
     lat = np.array([np.dot((p - lane[i])[[0, 2]], lft[i][[0, 2]]) for p, i in zip(P, k)])
+    # stalls on both sides of the lane (Heat 5 has one pit side a track): the side with more of them is filled. Their median distance
+    # was about 0 then, and all 40 stalls came out on the middle of the lane, the track's own gone
+    n_l, n_r = int((lat > 1.5).sum()), int((lat < -1.5).sum())
+    if min(n_l, n_r) >= 2 and min(n_l, n_r) >= 0.2 * len(lat):
+        left = n_l > n_r or (n_l == n_r and side != "right")
+        one = [st for st, v in zip(stalls, lat) if (v > 0) == left]
+        return fill_stalls(lane, one, count, side) if 2 <= len(one) < len(stalls) else one
+    at = s[k] + np.array([np.dot((p - lane[i])[[0, 2]], t[i][[0, 2]]) for p, i in zip(P, k)])
+    o = np.argsort(at)
     off = float(np.median(lat))
-    a, b = s[k].min(), s[k].max()
-    out = []
-    for q in np.linspace(a, b, count):
+
+    def place(q):
         j = int(np.clip(np.searchsorted(s, q) - 1, 0, len(lane) - 2))
         f = (q - s[j]) / max(s[j + 1] - s[j], 1e-9)
         c = lane[j] + f * (lane[j + 1] - lane[j])
@@ -429,5 +438,34 @@ def fill_stalls(lane, stalls, count=40, side=None):
         d[1] = 0
         d /= max(np.linalg.norm(d), 1e-9)
         l = np.array([d[2], 0.0, -d[0]])
-        out.append({"p": np.round(c + l * off, 3).tolist(), "yaw": float(np.arctan2(d[0], d[2]))})
-    return out
+        near = int(np.argmin(np.abs(at - q)))                    # the row need not run parallel to the lane
+        w = float(lat[near]) if abs(lat[near] - off) < 2.5 else off
+        return {"p": np.round(c + l * w, 3).tolist(), "yaw": float(np.arctan2(d[0], d[2])), "added": True}
+    q = at[o]
+    pitch = float(np.median(np.diff(q))) if len(q) > 2 else 0.0
+    if pitch >= 5.5:
+        pitch = min(pitch, 9.0)
+        new = more_in_row(q, count, pitch, 5.0, s[-1] - 5.0)
+        if len(q) + len(new) >= count:
+            rows = [(float(at[i]), dict(stalls[i])) for i in o] + [(x, place(x)) for x in new]
+            return [r for _, r in sorted(rows, key=lambda r: r[0])]
+    return [place(x) for x in np.linspace(s[k].min(), s[k].max(), count)]
+
+
+def more_in_row(q, count, pitch, lo, hi):
+    """Stations for the stalls missing to `count` in the row q (sorted, m): in its gaps, then on at both ends in turn, within lo .. hi."""
+    new = []
+    for a, b in zip(q[:-1], q[1:]):
+        m = int((b - a) / pitch + 0.1) - 1
+        new += [float(a + (b - a) * i / (m + 1)) for i in range(1, m + 1)]
+    new = new[:max(count - len(q), 0)]
+    a, b = float(q[0]), float(q[-1])
+    while len(q) + len(new) < count and (a - pitch >= lo or b + pitch <= hi):
+        if b + pitch <= hi:
+            b += pitch
+            new.append(b)
+        if a - pitch >= lo and len(q) + len(new) < count:
+            a -= pitch
+            new.append(a)
+    return new
+

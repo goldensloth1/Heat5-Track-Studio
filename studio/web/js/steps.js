@@ -93,24 +93,39 @@ async function recheck(withCompare) {
     St.pre = r.findings || [];
   } catch (e) { /* the rail keeps its last state */ }
   drawRail(); drawStep();
-  if ((withCompare || !St.cmpDone) && !St.cmpBusy) {        // the comparison reads every surface (seams): seconds on big tracks
-    St.cmpBusy = true;
+  if (withCompare || !St.cmpDone) await compareChecks();
+}
+// the comparison reads every surface (seams): seconds on big tracks. One at a time; when the track changed while one ran, it runs once more
+function compareChecks() {
+  if (St.cmpBusy) { St.cmpAgain = true; return St.cmpBusy; }
+  St.cmpBusy = (async () => {
     try {
-      const c = await C.post(`/api/p/${pid}/check`, { stage: 'compare' });
-      if (pid === C.S.pid) { St.cmp = c.findings || []; St.cmpDone = true; drawRail(); drawStep(); }
-    } catch (e) { /* keep the last */ } finally { St.cmpBusy = false; }
-  }
+      do {
+        St.cmpAgain = false;
+        const pid = C.S.pid;
+        if (!pid) return;
+        const c = await C.post(`/api/p/${pid}/check`, { stage: 'compare' });
+        if (pid !== C.S.pid) { St.cmpAgain = true; continue; }          // another project was opened meanwhile: that one's checks
+        St.cmp = c.findings || []; St.cmpDone = true;
+        drawRail(); drawStep();
+      } while (St.cmpAgain);
+    } catch (e) { /* keep the last */ } finally { St.cmpBusy = null; }
+  })();
+  return St.cmpBusy;
 }
 export function changed() {             // after any operation (edit, undo, redo, repair)
-  clearTimeout(St.timer);
+  clearTimeout(St.timer); clearTimeout(St.cmpTimer);
   St.timer = setTimeout(() => recheck(false), 500);
+  // the slower half of the checks too, once nothing changed for a moment: their warnings stayed on the page after they were put right
+  const pid = C.S.pid;
+  St.cmpTimer = setTimeout(() => { if (pid === C.S.pid) compareChecks(); }, 2500);
   drawStep();
 }
 
 async function runFix(f, quiet) {
   try {
     const r = await C.post(`/api/p/${C.S.pid}/repair`, { fix: f.fix });
-    if (r.op) { C.play(r.op.ch, false); if (!quiet) C.toast(r.op.label); }
+    if (r.op) { C.play(r.op.ch, false); if (!quiet) C.toast(r.op.label); } else if (!quiet) C.toast('Nothing left to change here');
     C.setHistory(r.history);
     return !!r.op;
   } catch (e) { if (!quiet) C.toast(e.message, true); return false; }
@@ -118,8 +133,13 @@ async function runFix(f, quiet) {
 const canFix = (f) => f.fix && f.fix.op && f.fix.kind === 'auto';
 const autoFixable = () => findings().filter((f) => canFix(f) && f.severity !== 'info' && !QUIET.has(f.rule));
 function issueEl(f) {
-  const el = h(`<div class="issue ${esc(f.severity)}"><span><b>${esc(f.title)}</b>: ${esc(f.text)}</span></div>`);
-  if (canFix(f)) el.appendChild(btn('Fix', async () => { await runFix(f); await recheck(/^C-/.test(f.rule)); }, '', f.fix.label || 'Fix this for me (one undo step)'));
+  const el = h(`<div class="issue ${esc(f.severity)}"><span><b>${esc(f.title)}</b>: ${esc(f.text)}${f.fix && f.fix.label && !canFix(f) ? ` <i>To put it right: ${esc(f.fix.label)}.</i>` : ''}</span></div>`);
+  if (canFix(f)) el.appendChild(btn('Fix', async () => {
+    const did = await runFix(f);
+    await recheck(true);                       // both halves: which one a rule belongs to is not in its name
+    const left = did && findings().find((x) => x.rule === f.rule && x.target === f.target && x.text === f.text);
+    if (left) C.toast(`${f.title}: changed what can be changed by itself, the rest needs a look (Show)`, true);
+  }, '', f.fix.label || 'Fix this for me (one undo step)'));
   if (f.where || (f.target && !/^event:/.test(f.target))) el.appendChild(btn('Show', () => C.goToFinding(f)));
   return el;
 }

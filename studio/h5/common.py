@@ -162,17 +162,28 @@ class Ground:
         self.a, self.b, self.c = a, b, c
         lo = np.minimum(np.minimum(a, b), c)[:, [0, 2]]
         hi = np.maximum(np.maximum(a, b), c)[:, [0, 2]]
-        i0 = np.floor(lo / cell).astype(np.int64)
-        i1 = np.floor(hi / cell).astype(np.int64)
-        big = (i1 - i0).max(1) > 64          # huge triangles (catch planes) would fill thousands of cells: kept in one list
-        self.big = np.where(big)[0]
-        for k in np.where(~big)[0]:
-            for x in range(i0[k, 0], i1[k, 0] + 1):
-                for z in range(i0[k, 1], i1[k, 1] + 1):
-                    self.bins.setdefault((x, z), []).append(k)
+        # a triangle is listed in at most 64 cells: one too large for that goes to a grid 8 times as coarse (4, 32, 256, 2048 m), the
+        # few larger still (catch planes) to one list. Up to 65 x 65 cells each, a terrain of 100 m triangles took 93 bytes and 2 us
+        # for every one of millions of entries
+        self.more, left = [], np.arange(len(a))
+        for n_, size in enumerate((cell, cell * 8, cell * 64, cell * 512)):
+            i0 = np.floor(lo[left] / size).astype(np.int64)
+            i1 = np.floor(hi[left] / size).astype(np.int64)
+            fits = (i1 - i0 + 1).prod(1) <= 64
+            bins = self.bins if n_ == 0 else {}
+            for k, p0, p1 in zip(left[fits].tolist(), i0[fits].tolist(), i1[fits].tolist()):
+                for x in range(p0[0], p1[0] + 1):
+                    for z in range(p0[1], p1[1] + 1):
+                        bins.setdefault((x, z), []).append(k)
+            if n_ and bins:
+                self.more.append((size, bins))
+            left = left[~fits]
+        self.big = left
 
     def height(self, x, z, y_hint=None):
         ks = self.bins.get((int(np.floor(x / self.cell)), int(np.floor(z / self.cell))), [])
+        for size, bins in getattr(self, "more", ()):
+            ks = list(ks) + bins.get((int(np.floor(x / size)), int(np.floor(z / size))), [])
         if len(getattr(self, "big", ())):
             ks = list(ks) + list(self.big)
         if not ks:

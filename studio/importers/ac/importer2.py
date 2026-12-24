@@ -109,6 +109,64 @@ class _Fake:
 LOOSE = ("DIRT", "GRAVEL", "SAND", "GRASS")          # surfaces a dirt track's racing line can run on
 
 
+def pit_lane_ai(d, lbase, sub, log):
+    """The pit lane of <layout>/<sub>/pit_lane.ai, also when the fast_lane.ai beside it is empty"""
+    from ... import geometry as G
+    pa = os.path.join(lbase, sub, "pit_lane.ai")
+    if not os.path.exists(pa) or d["pit"].get("lane"):
+        return
+    q, _ = V1.read_ai(pa)
+    if len(q) >= 2:
+        qq, _, tl = G.resample(q, 3.0, False)
+        d["pit"]["lane"] = np.round(qq, 3).tolist()
+        log(f"pit lane: {len(qq)} points, {tl:.0f} m")
+    else:
+        log(f"{sub}/pit_lane.ai holds no line")
+
+
+def line_from_road(d, scene, collision, refs, log):
+    """A track without an AI line gets one along the middle of its road, from the start line round to it (core/roadline.py)"""
+    from ...core import roadline
+    pv = {k for k in {scene["nodes"][n]["collision"] for n in collision} if k and str(k).upper().startswith(("ROAD", "PIT"))}
+    if not any(str(k).upper().startswith("ROAD") for k in pv):
+        pv = {k for k in {scene["nodes"][n]["collision"] for n in collision}
+              if k and k != "WALL" and not re.match(r"GRASS|SAND|GRAVEL|DIRT|OUT", str(k), re.I)}
+    pit = {k for k in pv if str(k).upper().startswith("PIT")}
+    pick = lambda ks: [q[i] for nid, (q, i) in collision.items() if scene["nodes"][nid]["collision"] in ks]
+    tri = pick(pv)
+    grid = d.get("grid") or d["pit"].get("stalls")
+    if not tri or not grid:
+        return log("no AI line, and no road or start place to work one out from")
+    yaw = grid[0]["yaw"]
+    sf = d.get("sf")
+    via, i = [], 1                                   # the sector gates: a fork's shorter way is often another layout
+    while f"AC_TIME_{i}_L" in refs and f"AC_TIME_{i}_R" in refs:
+        via.append((refs[f"AC_TIME_{i}_L"][3, :3] + refs[f"AC_TIME_{i}_R"][3, :3]) / 2)
+        i += 1
+    P = None
+    wl = [q[i] for nid, (q, i) in collision.items() if scene["nodes"][nid]["collision"] == "WALL"]
+    wl = np.concatenate(wl) if wl else None
+    # without the pit road first: it may be the shorter way; and never through a wall, unless no way leads round then
+    for t, w_ in [(t, w_) for w_ in ([wl, None] if wl is not None else [None]) for t in ([pick(pv - pit)] if pit and pv - pit else []) + [tri]]:
+        try:
+            P = roadline.lap(np.concatenate(t), grid[0]["p"], (np.sin(yaw), np.cos(yaw)), (sf["l"], sf["r"]) if sf else None, through=via,
+                             length=float(d["info"].get("length_mi") or 0) * 1609.34 or None, walls=w_)
+            break
+        except roadline.NoLap as e:
+            why = e
+    if P is None:
+        return log(f"no AI line, and none could be worked out from the road: {why}")
+    d["line"]["points"] = np.round(P, 3).tolist()
+    d["line"]["made"] = "road"
+    said = float(d["info"].get("length_mi") or 0) * 1609.34
+    if said and abs(len(P) * 3.0 - said) > 0.15 * said:
+        log(f"WARN the line made along the road is {len(P) * 3.0 / 1000:.2f} km and the track says it is {said / 1000:.2f} km: part of the "
+            "lap may be missing (a road that crosses over itself, or another layout's road, cannot always be told apart). Look at it in "
+            "the Racing line step")
+    log(f"no AI line in the track: one was made along the middle of the road, {len(P) * 3.0 / 1000:.2f} km (look at it in the Racing line "
+        "step)")
+
+
 def line_is_on(scene, collision, line, skeys, log=print):
     """Concrete / apron pieces of a source surface the racing line runs along become racing surface (V1.racing_keys); so does
     whatever carries the line for a quarter of the lap or more, loose ground too. -> share of the lap on loose ground (a dirt track)."""
@@ -488,6 +546,7 @@ def import_ac(store, folder, layout=None, log=print):
             p, ex = V1.read_ai(src)
             if len(p) < 3:
                 log(f"{sub}/fast_lane.ai holds no line ({len(p)} points): the track has no AI line to take")
+                pit_lane_ai(d, lbase, sub, log)
                 continue
             pts, extra, total = G.resample(p, 3.0, True, {"speed": ex[:, 0], "left": ex[:, 5], "right": ex[:, 6]} if ex is not None else None)
             d["line"]["points"] = np.round(pts, 3).tolist()
@@ -508,16 +567,10 @@ def import_ac(store, folder, layout=None, log=print):
                 for kk in ("speed", "left", "right"):
                     d["line"][kk] = np.round(extra[kk], 3).tolist()
             log(f"AI line {sub}/fast_lane.ai: {len(pts)} points, {total:.0f} m")
-            pa = os.path.join(lbase, sub, "pit_lane.ai")
-            if os.path.exists(pa):
-                q, _ = V1.read_ai(pa)
-                if len(q) >= 2:
-                    qq, _, tl = G.resample(q, 3.0, False)
-                    d["pit"]["lane"] = np.round(qq, 3).tolist()
-                    log(f"pit lane: {len(qq)} points, {tl:.0f} m")
-                else:
-                    log(f"{sub}/pit_lane.ai holds no line")
+            pit_lane_ai(d, lbase, sub, log)
             break
+    if not d["line"]["points"]:
+        line_from_road(d, B.scene, collision, refs, log)
     ddir = os.path.join(lbase, "data")
     for cf in sorted(os.listdir(ddir)) if os.path.isdir(ddir) else []:
         if re.match(r"cameras(_\d+)?\.ini$", cf, re.I):
