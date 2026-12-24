@@ -58,8 +58,8 @@ def h01(c):
     from .. import paths
     g = paths.get("h5_game_dir")
     if not g or not os.path.isfile(os.path.join(g, "NASCARHeat5.exe")):
-        return [_f(R["H-01"], "the build copies a stock Heat 5 track (read only) and Heat 5 was not found in any Steam library: "
-                              "install it from Steam, then open the studio again")]
+        return [_f(R["H-01"], "the build copies a stock Heat 5 track (read only) and Heat 5 was not found on this PC: pick its folder with "
+                              "'Choose the Heat 5 folder…' (Build step or home page), or install it from Steam and open the studio again")]
 
 
 @_reg("H-02", "Base track", "bad", blocks=True)
@@ -157,4 +157,7 @@ def h06(c):
     if MF.is_mods_folder(out):
         return [_f(R["H-06"], "the finished-tracks folder is Heat 5's Mods folder: pick another one (the Heat 5 Mod Manager adds the zip "
                               "to Mods itself)", severity="bad")]
+    if paths.in_game(out):
+        return [_f(R["H-06"], "the finished-tracks folder is inside the Heat 5 game folder. A track doesn't get into the game that way: the studio "
+                              "only makes a zip, and the Heat 5 Mod Manager with H5 Core adds it. Pick a folder outside the game", severity="warn")]
     return [_f(R["H-06"], f"the mod zip goes to {out} (add it in the Heat 5 Mod Manager: Mods Folder... > Add zip)", severity="info")]

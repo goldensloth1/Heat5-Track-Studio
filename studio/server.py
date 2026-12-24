@@ -895,6 +895,12 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, OSError) as e:
                 raise ProjectError(str(e)) from None
             return self._send(200, {"output_dir": folder, "paths": paths.summary()})
+        if a == ["game"]:
+            try:
+                folder = paths.set_game(body.get("folder"))
+            except (ValueError, OSError) as e:
+                raise ProjectError(str(e)) from None
+            return self._send(200, {"h5_game_dir": folder, "paths": paths.summary()})
         if a == ["batch", "import"]:
             return self._send(200, {"job": job_batch_import(body.get("items")).id})
         if a == ["batch", "build"]:

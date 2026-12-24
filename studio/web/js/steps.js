@@ -592,9 +592,14 @@ function tabBuild(b) {
   // the one setting
   const P = St.paths;
   const ob = h(`<div class="box"><div class="bh"><b>Finished tracks go to</b></div><div class="muted small" style="word-break:break-all">${esc(P ? P.output_dir : '…')}</div></div>`);
-  ob.appendChild(row(btn('Change…', async () => { const r = await C.changeOutput(); if (r) { St.paths = null; St.builds = null; loadPaths(); loadMine(); } }),
+  ob.appendChild(row(btn('Change…', async () => { const r = await C.changeOutput(); if (r) { St.paths = null; St.builds = null; loadPaths(); loadMine(); recheck(false); } }),
     ...(P && P.output_dir ? [btn('Open the folder', () => C.post('/api/reveal', { path: P.output_dir }).catch((e) => C.toast(e.message, true)))] : [])));
-  if (P && !P.check?.h5_game_dir) ob.appendChild(h('<div class="issue bad"><span>NASCAR Heat 5 was not found in your Steam libraries: the build needs it (it only reads its stock tracks).</span></div>'));
+  if (P && P.check) {
+    const found = P.check.h5_game_dir;
+    ob.appendChild(h(found ? `<div style="margin-top:8px"><b>Heat 5</b><div class="muted small" style="word-break:break-all">${esc(P.h5_game_dir)}</div></div>`
+      : `<div class="issue bad"><span>${esc(C.NO_GAME)}</span></div>`));
+    ob.appendChild(row(btn(found ? 'Change Heat 5 folder…' : 'Choose the Heat 5 folder…', async () => { if (await C.changeGame()) { St.paths = null; St.fit = null; loadPaths(); recheck(false); } })));
+  }
   b.appendChild(ob);
   if (!P) loadPaths();
   // the base track

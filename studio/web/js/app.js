@@ -83,14 +83,24 @@ function batchJob(title, url, body, note) {
   };
 }
 
-// ---- the one setting: where finished tracks go (everything else is found on its own)
+// ---- the one setting: where finished tracks go (everything else is found on its own; Heat 5's folder can be picked when it isn't)
+export const NO_GAME = 'NASCAR Heat 5 was not found on this PC: the build needs it (it only reads its stock tracks).';
+export const IN_GAME = 'This folder is inside the Heat 5 game. The studio only makes a zip: add it with the Heat 5 Mod Manager (H5 Core), and pick a folder outside the game here.';
+export async function changeGame() {
+  let r;
+  try { r = await post('/api/browse', { kind: 'folder', title: 'Where is NASCAR Heat 5? (the folder with NASCARHeat5.exe)', start: '' }); } catch (e) { r = { path: '' }; }
+  let folder = r.path;
+  if (!folder && !r.native) folder = prompt('The NASCAR Heat 5 folder (the one with NASCARHeat5.exe in it):', '');
+  if (!folder) return null;
+  try { const o = await post('/api/game', { folder }); showPaths(o.paths); tdStatus(); toast('Heat 5 folder: ' + o.h5_game_dir); return o.h5_game_dir; }
+  catch (e) { toast(e.message, true); return null; }
+}
 function showPaths(P) {
   if (!P) return;
   $('#out-dir').textContent = P.output_dir;
-  const miss = [];
-  if (!P.check.h5_game_dir) miss.push('NASCAR Heat 5 was not found in your Steam libraries (the build needs it)');
-  $('#out-found').innerHTML = miss.length ? `<span style="color:var(--bad)">${esc(miss.join(' · '))}</span>`
-    : `Heat 5: ${esc(P.h5_game_dir)}${P.ac_tracks_dir ? ' · Assetto Corsa tracks found' : ''}${P.nr2003_roots.length ? ` · ${P.nr2003_roots.length} NR2003 track folder${P.nr2003_roots.length > 1 ? 's' : ''}` : ''}`;
+  const inGame = P.output_in_game ? `<div style="color:var(--warn)">${esc(IN_GAME)}</div>` : '';
+  $('#out-found').innerHTML = inGame + (!P.check.h5_game_dir ? `<span style="color:var(--bad)">${esc(NO_GAME)}</span> <button class="small" id="game-pick">Choose the Heat 5 folder…</button>`
+    : `Heat 5: ${esc(P.h5_game_dir)}${P.ac_tracks_dir ? ' · Assetto Corsa tracks found' : ''}${P.nr2003_roots.length ? ` · ${P.nr2003_roots.length} NR2003 track folder${P.nr2003_roots.length > 1 ? 's' : ''}` : ''} <button class="small" id="game-pick" title="Use another Heat 5 install">Change Heat 5 folder…</button>`);
 }
 export async function changeOutput() {
   const cur = $('#out-dir').textContent;
@@ -103,6 +113,7 @@ export async function changeOutput() {
   catch (e) { toast(e.message, true); return null; }
 }
 $('#out-change').onclick = changeOutput;
+$('#out-found').onclick = (e) => { if (e.target.id === 'game-pick') changeGame(); };
 
 // ---- add a track: a download (zip / 7z / rar) or a folder, dropped on the window or picked
 async function addTrack(path) {
@@ -1057,7 +1068,7 @@ addEventListener('keydown', (e) => {
 addEventListener('beforeunload', () => { if (S.pid) navigator.sendBeacon(`/api/p/${S.pid}/flush`, '{}'); });
 
 initSteps({ S, post, get, toast, modal, play, setHistory, setEditMode, select, renderProps, trackTool, trackSet, apply, addCamera,
-  goToFinding, showIssues, showSettings, followJob, setView, changeOutput });
+  goToFinding, showIssues, showSettings, followJob, setView, changeOutput, changeGame, NO_GAME });
 
 // ---- start
 const m = /project=([\w-]+)/.exec(location.hash);

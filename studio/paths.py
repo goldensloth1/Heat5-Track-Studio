@@ -2,7 +2,8 @@
 
 The ONE thing the user sets is `output_dir`: where finished tracks go (an H5 Core mod folder + its zip per track). Everything
 else is found on its own:
-- NASCAR Heat 5: the Steam libraries (registry + libraryfolders.vdf); the build only READS its stock track bundles.
+- NASCAR Heat 5: the Steam libraries (registry + every libraryfolders.vdf + library folders on the fixed drives), or the folder the user
+  picked (`h5_game_dir`); the build only READS its stock track bundles.
 - Assetto Corsa tracks: the Steam libraries (sources/library.py).
 - NR2003 tracks: the Papyrus install folders + any top-level folder of a fixed drive that holds NR2003 tracks (a track.ini in it
   or one level down). Anything else: drop the download or the folder on the window.
@@ -17,7 +18,8 @@ import string
 APP_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "H5TrackStudio2")
 SETTINGS = os.path.join(APP_DIR, "settings.json")
 STUDIO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-USER_KEYS = ("output_dir",)            # the only settings the page offers
+USER_KEYS = ("output_dir", "h5_game_dir")            # the only settings the page offers
+GAME, GAME_EXE = "NASCAR Heat 5", "NASCARHeat5.exe"
 
 
 def _documents():
@@ -58,12 +60,19 @@ def steam_libraries():
     except ImportError:
         pass
     roots += [r"C:\Program Files (x86)\Steam", r"C:\Program Files\Steam"]
+    for d in _fixed_drives():           # Steam doesn't always list a library (moved disk, new Windows): D:\SteamLibrary, D:\Steam ...
+        roots += drive_libraries(d)
     libs = []
     import re
     for st in roots:
         vdf = os.path.join(st, "steamapps", "libraryfolders.vdf")
         if os.path.exists(vdf):
-            for m in re.finditer(r'"path"\s+"([^"]+)"', open(vdf, encoding="utf-8", errors="replace").read()):
+            try:
+                with open(vdf, encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            except OSError:
+                text = ""
+            for m in re.finditer(r'"path"\s+"([^"]+)"', text):
                 libs.append(os.path.normpath(m.group(1).replace("\\\\", "\\")))
         libs.append(st)
     seen, res = set(), []
@@ -90,15 +99,30 @@ def _fixed_drives():
     return out
 
 
+def drive_libraries(drive):
+    """Folders on this drive that hold Steam games: the drive itself, any top-level folder with a steamapps in it (SteamLibrary, Steam,
+    Games ...) and the Steam folders under Program Files."""
+    try:
+        tops = sorted(os.listdir(drive))
+    except OSError:
+        tops = []
+    cands = [drive] + [os.path.join(drive, n) for n in tops] + [os.path.join(drive, p, "Steam") for p in ("Program Files (x86)", "Program Files")]
+    return [c for c in cands if os.path.isdir(os.path.join(c, "steamapps"))]
+
+
+def is_game(folder):
+    return bool(folder) and os.path.isfile(os.path.join(folder, GAME_EXE))
+
+
 def h5_game_dir():
     """NASCAR Heat 5's folder (the one with NASCARHeat5.exe), or ""."""
     if "game" not in _CACHE:
         found = ""
-        cands = [os.path.join(lib, "steamapps", "common", "NASCAR Heat 5") for lib in steam_libraries()]
+        cands = [os.path.join(lib, "steamapps", "common", GAME) for lib in steam_libraries()]
         for d in _fixed_drives():
-            cands += [os.path.join(d, "Games", "NASCAR Heat 5"), os.path.join(d, "NASCAR Heat 5")]
+            cands += [os.path.join(d, "Games", GAME), os.path.join(d, GAME)]
         for c in cands:
-            if os.path.isfile(os.path.join(c, "NASCARHeat5.exe")):
+            if is_game(c):
                 found = c
                 break
         _CACHE["game"] = found
@@ -203,7 +227,7 @@ def _saved():
 def load():
     s = _auto()
     for k, v in _saved().items():
-        if v:
+        if v and (k != "h5_game_dir" or is_game(v)):          # the game moved since it was picked: what the search finds
             s[k] = v
     if os.environ.get("H5TS2_PROJECTS"):        # tests: keep throwaway projects out of the real folder
         s["projects_dir"] = os.environ["H5TS2_PROJECTS"]
@@ -228,6 +252,32 @@ def set_output(folder):
     os.makedirs(folder, exist_ok=True)
     save({"output_dir": folder})
     return folder
+
+
+def set_game(folder):
+    """The Heat 5 folder the user picked. Its Steam library, `common` or the game's own data folder will do as well."""
+    folder = str(folder or "").strip().strip('"')
+    if not folder:
+        raise ValueError(f"pick the {GAME} folder (the one with {GAME_EXE} in it)")
+    folder = os.path.abspath(os.path.expanduser(folder))
+    if os.path.basename(folder).lower() == GAME_EXE.lower():
+        folder = os.path.dirname(folder)
+    for c in (folder, os.path.join(folder, GAME), os.path.join(folder, "common", GAME), os.path.join(folder, "steamapps", "common", GAME),
+              os.path.dirname(folder)):
+        if is_game(c):
+            save({"h5_game_dir": c})
+            _CACHE.pop("game", None)
+            return c
+    raise ValueError(f"{GAME_EXE} is not in {folder}: pick the {GAME} folder itself (in Steam: right-click the game > Manage > Browse local files)")
+
+
+def in_game(folder):
+    """Is this folder the Heat 5 folder or somewhere inside it?"""
+    game = load()["h5_game_dir"]
+    if not game or not folder:
+        return False
+    g, f = (os.path.normcase(os.path.realpath(x)).rstrip("\\/") for x in (game, folder))
+    return f == g or f.startswith(g + os.sep)
 
 
 def get(key):
@@ -257,5 +307,5 @@ def check():
 def summary():
     """For the page: what was found, and the one setting."""
     s = load()
-    return {"output_dir": s["output_dir"], "output_default": default_output(), "h5_game_dir": s["h5_game_dir"],
+    return {"output_dir": s["output_dir"], "output_default": default_output(), "output_in_game": in_game(s["output_dir"]), "h5_game_dir": s["h5_game_dir"],
             "ac_tracks_dir": s["ac_tracks_dir"], "nr2003_roots": s["nr2003_roots"], "check": check()}

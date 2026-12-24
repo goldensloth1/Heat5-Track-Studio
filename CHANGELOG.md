@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.9
+
+- **Fixed: "NASCAR Heat 5 was not found"** when the game is in a Steam library that Steam's own list doesn't name (for example
+  `D:\SteamLibrary`). The studio now looks for Steam libraries on every fixed drive.
+- **New: choose your Heat 5 install yourself**, on the home page or in the Build step. It takes effect at once, and works when the
+  game wasn't found or when you have more than one copy.
+- The studio warns when "Finished tracks go to" is set inside the Heat 5 game folder: it only makes a zip, which the Heat 5 Mod Manager
+  with H5 Core adds to the game.
+
 ## 1.0.8
 
 About 130 more NR2003 and Assetto Corsa tracks put through the studio, and the ones that built raced three times each in an offline simulator.
