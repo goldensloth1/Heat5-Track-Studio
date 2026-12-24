@@ -90,7 +90,7 @@ def fingerprints(pr, out):
         "collision": _fp(_code("collision", "common"), d.get("objects"), d.get("meshes"), d.get("surfaces"),
                          se.get("terrain_fill"), se.get("h5_multilevel"), _coarse((d.get("line") or {}).get("points")),
                          _coarse((d.get("pit") or {}).get("lane"))),
-        "art": _fp(_code("visual", "common"), DIRT.is_dirt(d), d.get("objects"), d.get("meshes"), d.get("materials"), d.get("surfaces"),
+        "art": _fp(_code("visual", "common", "trees"), _code("../aclayers"), se.get("trees_3d"), _coarse((d.get("line") or {}).get("points")), DIRT.is_dirt(d), d.get("objects"), d.get("meshes"), d.get("materials"), d.get("surfaces"),
                    d.get("source"), tex),
         "bundle": _fp(_code("builder", "common", "dirt"), DIRT.is_dirt(d), _hash(os.path.join(out, "collision.npz")), _hash(os.path.join(out, "gameplay.json")),
                       _files(os.path.join(vis, "meshes.pkl"), os.path.join(vis, "materials.json")),

@@ -535,6 +535,11 @@ def import_ac(store, folder, layout=None, log=print):
                                      "fov": float(c.get("MAX_FOV", "30").split(";")[0] or 30),
                                      "in": float(c.get("IN_POINT", "0").split(";")[0] or 0),
                                      "out": float(c.get("OUT_POINT", "0").split(";")[0] or 0)})
+    if rep["csp"].get("trees"):
+        from . import csptrees
+        cfg_dir = os.path.dirname(rep["csp"]["config"])
+        rep["csp_trees"] = csptrees.add(B, store, folder, d["line"].get("points") or [], rep["csp"].pop("trees"),
+                                        [cfg_dir, os.path.join(folder, "extension"), folder], log=log)
     unnamed_road(B.scene, loose, collision, d["line"].get("points") or [], log)
     loose_share = line_is_on(B.scene, collision, d["line"].get("points") or [], skeys, log)
     if loose_share > 0.25:

@@ -300,15 +300,15 @@ def build(pr, did, out_dir, bundle_name, log=print, multilevel=False):
                  m_ImageCount=1, m_TextureDimension=2, m_ColorSpace=1 if srgb else 0)
         d["image data"] = data
         d["m_StreamData"] = dict(offset=0, size=0, path="")
-        if sharp:
-            d["m_TextureSettings"] = dict(m_FilterMode=2, m_Aniso=16 if ground else 4, m_MipBias=0.0, m_WrapU=0, m_WrapV=0, m_WrapW=0)
+        if sharp:                                # ground is seen at a low angle: without the full anisotropy it blurs a few metres ahead
+            d["m_TextureSettings"] = dict(m_FilterMode=2, m_Aniso=16 if ground else 4, m_MipBias=-0.4 if ground else 0.0, m_WrapU=0, m_WrapV=0, m_WrapW=0)
         o.save_typetree(d)
 
     tex_objs = SH("Texture2D")
     sprite_tex = {o.read_typetree()["m_RD"]["texture"]["m_PathID"] for o in SH("Sprite")}
     pool_tex = [o for o in tex_objs if o.path_id not in sprite_tex]
     tex_base = pool_tex[0].read_typetree()
-    ground_tex = {s for m in vis["materials"].values() if m.get("road") for s in (m["main"], m["detail"], m["normal"], m.get("detail_normal")) if s}
+    ground_tex = {s for m in vis["materials"].values() if m.get("road") or m.get("ground") for s in (m["main"], m["detail"], m["normal"], m.get("detail_normal")) if s}
     tex_id = {}
     it = iter(pool_tex)
     n_tex_clone = 0
@@ -340,6 +340,12 @@ def build(pr, did, out_dir, bundle_name, log=print, multilevel=False):
         TPL[kind] = d
         tpl_ids.add(pid)
     TPL["decal"] = TPL["blend"]
+    for kind, kw in CAT.MATT.items():            # not in every base (Red Ridge has no matt_detail): those stay on Standard
+        hit = next(((pid, d) for pid, d in sorted(mat_tree.items()) if shaders.get(d["m_Shader"]["m_PathID"]) == "Standard (Specular setup)"
+                    and " ".join(sorted(str(d["m_ShaderKeywords"]).split())) == kw), None)
+        if hit:
+            TPL[kind] = hit[1]
+            tpl_ids.add(hit[0])
     mb_gos = {o.read_typetree()["m_GameObject"]["m_PathID"] for o in SC("MonoBehaviour")}
     protected = set()
     for o in SC("MeshRenderer") + SC("BillboardRenderer"):
@@ -354,12 +360,14 @@ def build(pr, did, out_dir, bundle_name, log=print, multilevel=False):
 
     def fill_material(o, m):
         kind = m["kind"]
-        tkind = kw_map.get(kind, kind) if kind != "decal" else "blend"
-        d = copy.deepcopy(TPL[kind])
+        tpl, kws = CAT.pick_template(kind, m.get("matt"), kw_map, TPL)
+        spec = "_SPECGLOSSMAP" in kws
+        matt = spec and m.get("matt")
+        d = copy.deepcopy(TPL[tpl])
         d["m_Name"] = PREFIX + m["name"].split("::")[-1][:50]
-        use_detail = CAT.KW[tkind].find("_DETAIL_MULX2") >= 0
+        use_detail = "_DETAIL_MULX2" in kws
         tx = {k: None for k, _ in d["m_SavedProperties"]["m_TexEnvs"]}
-        tx.update(_MainTex=m["main"], _BumpMap=m["normal"] if "_NORMALMAP" in CAT.KW[tkind] else None, _MetallicGlossMap=m["ms"],
+        tx.update(_MainTex=m["main"], _BumpMap=m["normal"] if "_NORMALMAP" in kws else None, _MetallicGlossMap=m["ms"], _SpecGlossMap=(m["black"] if matt else m["ms"]) if spec else None,
                   _OcclusionMap=m["occ"], _EmissionMap=m["emis"], _DetailAlbedoMap=m["detail"] if use_detail else None,
                   _DetailNormalMap=m.get("detail_normal") if use_detail else None, _DetailMask=None, _ParallaxMap=None)
         env_ = []
@@ -377,6 +385,8 @@ def build(pr, did, out_dir, bundle_name, log=print, multilevel=False):
         d["m_SavedProperties"]["m_Floats"] = [[k, v_] for k, v_ in fl.items()]
         cs = dict(d["m_SavedProperties"]["m_Colors"])
         c = m["color"]
+        if spec:
+            cs["_SpecColor"] = dict(r=0.0, g=0.0, b=0.0, a=1.0) if matt else dict(r=0.22, g=0.22, b=0.22, a=1.0)
         cs["_Color"] = dict(r=float(c[0]), g=float(c[1]), b=float(c[2]), a=float(c[3]) if len(c) > 3 else 1.0)
         e = m["emis_col"] if m["emis"] else [0, 0, 0]
         cs["_EmissionColor"] = dict(r=float(e[0]), g=float(e[1]), b=float(e[2]), a=1.0)

@@ -91,11 +91,11 @@ def project_folder(pid):
     return os.path.join(projects_dir(), pid)
 
 
-def get_project(pid):
+def get_project(pid, take_over=False):
     with _OPEN_LOCK:
         pr = OPEN.get(pid)
         if pr is None:
-            pr = Project.open(project_folder(pid))
+            pr = Project.open(project_folder(pid), take_over=take_over)
             OPEN[pid] = pr
         return pr
 
@@ -951,7 +951,13 @@ class Handler(BaseHTTPRequestHandler):
             if what == "close":
                 close_project(pid)
                 return self._send(200, {"ok": True})
-            pr = get_project(pid)
+            if what == "open":
+                pr = OPEN.get(pid)
+                if pr is not None and not pr.is_mine():             # another studio window took it over: read it again
+                    close_project(pid)
+                pr = get_project(pid, take_over=bool(body.get("take_over")))
+            else:
+                pr = get_project(pid)
             if what == "open":
                 return self._send(200, {"id": pid, "header": pr.header, "scene": pr.scene, "track": pr.track,
                                         "settings": pr.settings, "history": pr.history(), "notes": pr.notes,

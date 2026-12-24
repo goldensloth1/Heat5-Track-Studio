@@ -351,8 +351,9 @@ def pow2(n, cap):
     return p
 
 
-def write_dds(img, path, fmt, alpha_test=False, foliage=False):
-    """DXT1 / DXT5 with a full mip chain (Pillow writes one level; the levels are concatenated here). Sides must be powers of two."""
+def write_dds(img, path, fmt, alpha_test=False, foliage=False, hold=0.0):
+    """DXT1 / DXT5 with a full mip chain (Pillow writes one level; the levels are concatenated here). Sides must be powers of two.
+    hold: each smaller level gets this much more contrast (at most x 1.8), so a ground's grain doesn't fade to one flat colour."""
     img = img.convert("RGBA")
     levels, w, h, im = [], img.width, img.height, img
     coverage = (np.asarray(img.getchannel("A")) >= 0.35 * 255).mean() if alpha_test else None
@@ -373,6 +374,11 @@ def write_dds(img, path, fmt, alpha_test=False, foliage=False):
         w, h = max(4, w // 2), max(4, h // 2)
         im = img.resize((w, h), Image.LANCZOS)
         level += 1
+        if hold:
+            a = np.asarray(im, np.float32).copy()
+            m = a[..., :3].mean((0, 1))
+            a[..., :3] = m + (a[..., :3] - m) * min(1 + hold * level, 1.8)
+            im = Image.fromarray(np.clip(a + 0.5, 0, 255).astype(np.uint8), "RGBA")
         if coverage is not None:
             cov = min(FOLIAGE_MAX_COVERAGE, coverage * (1 + FOLIAGE_DENSIFY * level)) if foliage else coverage
             im = keep_coverage(im, cov)

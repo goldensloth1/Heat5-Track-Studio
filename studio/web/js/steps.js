@@ -500,6 +500,8 @@ function tabInfo(b) {
   const found = I.surface || (C.S.docs.track.info ? 'asphalt' : '');
   g.appendChild(field('Racing surface', se.h5_surface || '', async (v) => { await setSettings({ h5_surface: v }); drawStep(); },
     { options: [['', `As imported (${found})`], ['asphalt', 'Asphalt'], ['dirt', 'Dirt']] }));
+  g.appendChild(field('Trees and grass', se.trees_3d === 'flat' || se.trees_3d === false ? 'flat' : '', (v) => setSettings({ trees_3d: v }),
+    { options: [['', '3D near the track'], ['flat', 'Flat, as in the original']] }));
   b.appendChild(g);
   if (onDirt()) b.appendChild(h('<p class="muted small">A dirt track races in Heat 5\'s Dirt series, with its dirt cars and dirt physics, like Bristol Dirt: at most 24 cars, no pit stops. It is not listed in the Cup and Xfinity series; a track of about Eldora\'s size gets the Trucks as well.</p>'));
   const gears = !onDirt();                   // the Dirt series brings its own setups

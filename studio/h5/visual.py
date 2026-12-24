@@ -24,6 +24,7 @@ import sys
 import time
 
 import numpy as np
+from scipy.ndimage import gaussian_filter
 from PIL import Image
 
 from .. import paths
@@ -35,6 +36,7 @@ from ..core import teximg as TI
 MAX_V = 65000
 DOUBLE = 4.594794                   # Unity's MULX2 factor in a linear project
 ROAD_LIN = (0.06, 0.09)
+SPEC = 0.04                          # what a non-metal reflects: the colour of the gloss maps, read by the specular shader (as metalness it is next to none)
 CAP = dict(albedo=2048, road=4096, normal=1024, detail=1024)     # road: the source's own resolution (Spa asph 1024 x 4096)
 
 
@@ -80,13 +82,17 @@ class TexWriter:
         self.folder, self.log = folder, log
         os.makedirs(folder, exist_ok=True)
         self.kinds = {}
+        self.args = {}
+        self.makes = {}              # stem -> the function that makes its picture
         self.n_new = 0
 
-    def add(self, key, kind, make, raw=False, cap=None, alpha_test=False, foliage=False):
+    def add(self, key, kind, make, raw=False, cap=None, alpha_test=False, foliage=False, hold=0.0):
         stem = re.sub(r"\W+", "_", key)[:60] + "_" + hashlib.md5(repr((key, kind, raw, cap, alpha_test)).encode()).hexdigest()[:8]
         if stem in self.kinds:
             return stem
         self.kinds[stem] = kind
+        self.makes[stem] = make
+        self.args[stem] = dict(kind=kind, raw=raw, cap=cap, alpha_test=alpha_test, foliage=foliage)
         path = os.path.join(self.folder, stem + ".DDS")
         if not os.path.exists(path):
             a = make()
@@ -103,7 +109,7 @@ class TexWriter:
             elif kind in ("normal", "mg"):
                 write_dds(im, tmp, "DXT5")
             else:
-                write_dds(im.convert("RGB").convert("RGBA"), tmp, "DXT1")
+                write_dds(im.convert("RGB").convert("RGBA"), tmp, "DXT1", hold=hold)
             os.replace(tmp, path)
             self.n_new += 1
         return stem
@@ -215,7 +221,9 @@ def build(pr, out_dir, log=print):
                 log(f"  texture {name} can't be read ({bad_tex[k]}): left out")
         return not bad_tex[k]
 
+    ground = ground_materials(pr, road)
     materials = {}
+    main_fn = {}               # cut-out materials: key -> the picture's make function (trees.py cuts its trees from it)
     ml_zones = {}              # layered AC materials: key -> (layers, mask image, kn5 textures)
     for key, m in d["materials"].items():
         is_road = key in road
@@ -252,6 +260,7 @@ def build(pr, out_dir, log=print):
                     # cones, whose own alpha peaks at 23 of 255, down to 3% = nothing
                     a[..., 3] = a[..., 3] * min(1.0, GLOW_PEAK / max(float(a[..., 3].max()), 1e-6))
                 return a
+            main_fn[key] = main_img
             k_ = "albedo_a" if kind in ("cutout", "blend") else "albedo"
             st = os.stat(pr.tex_path(rel))
             o["main"] = tw.add(f"{rel}_{st.st_size}_{int(st.st_mtime)}{'_asph' if is_asph else ''}{'_glowp' if glow else ''}_{kind}", k_, main_img, raw=is_asph,
@@ -276,6 +285,12 @@ def build(pr, out_dir, log=print):
             if not is_road:
                 n = max(p.get("ksSpecularEXP", 10.0), 1.0)
                 o["glossiness"] = float(min((1 - (2 / (n + 2)) ** 0.25) * min(1.0, p.get("ksSpecular", 0.1) / 0.25), 0.6))
+                # grass, sand and leaves are matt: AC's broad grass shine (ksSpecular 1, exponent 10) became 0.36 smooth, a pale film
+                # over the whole verge against the sun (Road America)
+                if sh.lower().startswith(("kstree", "ksgrass")):
+                    o["glossiness"] = min(o["glossiness"], 0.05)
+                elif key in ground:
+                    o["glossiness"] = min(o["glossiness"], 0.1)
             nm = tx.get("txNormal") if ok(tex, tx.get("txNormal")) else None
             # the colour straight from the kn5 at full resolution with AC's own rules, unless the user put in their own texture or
             # the sharper copies: the editor previews are downscaled with Pillow, which zeroes the colour wherever AC uses alpha as data
@@ -287,8 +302,8 @@ def build(pr, out_dir, log=print):
                 if L:
                     # layered material (aclayers.py): the colour without the fine detail here; one zone per dominant layer below,
                     # each with its own live detail tiled over the ground
-                    o["main"] = tw.add(f"{src_key(m)}_mlbake2{'_asph' if is_asph else ''}", "albedo", ml_main(tex, L, is_asph),
-                                       raw=is_asph, cap=CAP["road"] if is_asph else 2048)
+                    o["main"] = tw.add(f"{src_key(m)}_mlbake2{'_asph' if is_asph else ''}", "albedo", ml_main(tex, L, is_asph, is_road),
+                                       raw=is_asph, cap=CAP["road"] if is_road else 2048)
                     ml_zones[key] = (L, AL.decode(tex, L["mask"]), tex)
                 else:
                     at = "_AT" in sh
@@ -297,18 +312,26 @@ def build(pr, out_dir, log=print):
                     det = tx.get("txDetail") if ("MultiMap" in sh and ok(tex, tx.get("txDetail")) and p.get("useDetail", 1.0) > 0) else None
                     alpha_src = tx.get("txNormal") if (at and "MultiMap" in sh and ok(tex, tx.get("txNormal"))) else None
                     k_ = "albedo_a" if kind in ("cutout", "blend") else "albedo"
+                    fn_ = main_fn[key] = kn5_main(tex, tx["txDiffuse"], det, alpha_src, kind, is_asph, kimg)
                     o["main"] = tw.add(f"{src_key(m)}_kn5{'_mm' if det else ''}{'_at' if alpha_src else ''}_{kind}{'_asph' if is_asph else ''}", k_,
-                                       kn5_main(tex, tx["txDiffuse"], det, alpha_src, kind, is_asph, kimg), raw=is_asph,
-                                       cap=CAP["road"] if is_asph else None, alpha_test=kind == "cutout",
+                                       fn_, raw=is_asph,
+                                       cap=CAP["road"] if is_road else None, alpha_test=kind == "cutout",
                                        foliage="tree" in sh.lower() or "grass" in sh.lower())
             if sh.startswith("ksMultilayer"):
                 nm = None                 # txDetailNM is a detail normal map (tiled with the detail: the zones below), not a base normal
             elif "MultiMap" in sh and ok(tex, tx.get("txDetail")) and p.get("useDetail", 1.0) > 0:
                 mu = p.get("detailUVMultiplier", 1.0)
-                o["detail"] = tw.add(f"{src_key(m)}_{tx['txDetail']}_grain", "detail", grain(kimg(tex, tx["txDetail"]), 1.0))
+                o["detail"] = tw.add(f"{src_key(m)}_{tx['txDetail']}_grainc", "detail", grain(kimg(tex, tx["txDetail"]), 1.0))
                 o["detail_st"] = [mu, mu, 0, 0]
+                dn = tx.get("txNormalDetail") if "NMDetail" in sh else None
+                if mu > 0 and ok(tex, dn) and p.get("detailNormalBlend", 1.0) > 0:
+                    o["detail_normal"] = tw.add(f"{src_key(m)}_{dn}_dn", "normal", normal_img(kimg(tex, dn)), cap=CAP["normal"])
+                    o["detail_bump"] = 0.5 * min(p.get("detailNormalBlend", 1.0), 1.0)
+                elif mu > 0 and key in ground:
+                    o["detail_normal"] = tw.add(f"{src_key(m)}_{tx['txDetail']}_hn", "normal", relief(kimg(tex, tx["txDetail"])), cap=CAP["normal"])
+                    o["detail_bump"] = 0.5
             if nm:
-                o["normal"] = tw.add(f"{src_key(m)}_{nm}_n", "normal", normal_img(kimg(tex, nm)), cap=CAP["normal"])
+                o["normal"] = tw.add(f"{src_key(m)}_{nm}_n", "normal", normal_img(kimg(tex, nm)), cap=2048 if is_road else CAP["normal"])
                 o["bump"] = 0.35 if is_road else 0.6
             if p.get("ksEmissive", 0.0) > 0 and o["main"]:
                 o["emis"] = o["main"]
@@ -325,7 +348,7 @@ def build(pr, out_dir, log=print):
         drel = m.get("detail")
         if km is None and o["detail"] is None and drel and os.path.exists(pr.tex_path(drel)) and o["kind"] in ("opaque",):
             st_ = os.stat(pr.tex_path(drel))
-            o["detail"] = tw.add(f"{drel}_{st_.st_size}_grain", "detail", grain(_png(pr, drel), float(m.get("detail_strength", 0.8))))
+            o["detail"] = tw.add(f"{drel}_{st_.st_size}_grainc", "detail", grain(_png(pr, drel), float(m.get("detail_strength", 0.8))))
             t_ = float(m.get("detail_tile_m", 4.0))
             o["detail_st"] = [1.0 / t_, 1.0 / t_, 0, 0]
             o["uvsec"] = 1.0
@@ -334,9 +357,26 @@ def build(pr, out_dir, log=print):
         if o["normal"] is None:
             o["normal"] = tw.add("TS_flat_normal", "normal", lambda: np.dstack([np.ones((4, 4)), np.full((4, 4), 0.5), np.zeros((4, 4)),
                                                                                   np.full((4, 4), 0.5)]).astype(np.float32))
+        # ground without any detail of its own: the fine structure of its own picture, tiled small over the ground (its art, nothing else's)
+        if o["detail"] is None and key in ground and key not in ml_zones and o["kind"] == "opaque" and key in main_fn \
+                and ground[key] > (0.9 if is_road else 1.5):
+            o["detail"] = tw.add(f"{o['main']}_self", "detail", self_detail(main_fn[key], 0.5), cap=CAP["detail"])
+            o["detail_normal"] = tw.add(f"{o['main']}_selfn", "normal", self_detail(main_fn[key], 0.5, normal=True), cap=CAP["normal"])
+            o["detail_bump"] = 0.4
+            o["detail_st"] = [1 / SELF_M, 1 / SELF_M, 0, 0]
+            o["uvsec"] = 1.0
         sm = o["glossiness"]
-        o["ms"] = tw.add(f"TS_mg{int(round(sm * 100)):02d}", "mg", lambda sm=sm: np.dstack([np.zeros((4, 4)), np.zeros((4, 4)), np.zeros((4, 4)),
+        gm = None
+        if km is not None and "MultiMap" in sh and ok(tex, tx.get("txMaps")):          # AC's gloss per texel (red = strength, green = gloss)
+            gm = tw.add(f"{src_key(m)}_{tx['txMaps']}_ms{int(round(sm * 100)):02d}", "mg", gloss_img(kimg(tex, tx["txMaps"]), sm), cap=1024)
+        o["ms"] = gm or tw.add(f"TS_ms{int(round(sm * 100)):02d}", "mg", lambda sm=sm: np.dstack([np.full((4, 4, 3), SPEC),
                                                                                               np.full((4, 4), sm)]).astype(np.float32))
+        o["ground"] = key in ground
+        # leaves, grass and soil have no shine at all (builder: matt materials)
+        shader = str(m.get("shader") or "").lower()
+        o["matt"] = o["kind"] != "blend" and not is_road and (key in ground or "tree" in shader or "grass" in shader)
+        if o["matt"]:
+            o["black"] = tw.add("TS_black", "mg", lambda: np.zeros((4, 4, 4), np.float32))
         if o["kind"] == "blend":
             o["detail"] = None
         if o["detail"]:
@@ -352,7 +392,7 @@ def build(pr, out_dir, log=print):
                 mu = L["mult"][c]
                 if mu > 0 and o["kind"] in ("opaque", "detail"):
                     w = round(AL.zone_share(mask, L, c), 2)
-                    z["detail"] = tw.add(f"{src_key(m)}_{L['det'][c]}_zgrain{w:.2f}{'_asph' if is_asph else ''}", "detail",
+                    z["detail"] = tw.add(f"{src_key(m)}_{L['det'][c]}_zgrainc{w:.2f}{'_asph' if is_asph else ''}", "detail",
                                          grain(AL.decode(tex_, L["det"][c]), max(w, 0.05)), raw=is_asph)
                     z["detail_st"] = [mu, mu, 0, 0]
                     z["uvsec"] = 1.0              # detail UVs = uv1 = world x / z in metres
@@ -360,6 +400,9 @@ def build(pr, out_dir, log=print):
                     if L["nm"]:
                         z["detail_normal"] = tw.add(f"{src_key(m)}_{L['nm']}_dn", "normal", normal_img(AL.decode(tex_, L["nm"])), cap=CAP["normal"])
                         z["detail_bump"] = 0.5
+                    elif key in ground:
+                        z["detail_normal"] = tw.add(f"{src_key(m)}_{L['det'][c]}_hn", "normal", relief(AL.decode(tex_, L["det"][c])), cap=CAP["normal"])
+                        z["detail_bump"] = 0.5 * max(w, 0.3)
                 else:
                     z["detail"] = None
                     z["kind"] = "opaque" if o["kind"] in ("opaque", "detail") else o["kind"]
@@ -408,10 +451,16 @@ def build(pr, out_dir, log=print):
                 groups.setdefault(zk, []).append((P[u_], N[u_], U[u_], inv.reshape(-1, 3), o.get("cast_shadows", True)))
             continue
         groups.setdefault(mk, []).append((P, N, U, T, o.get("cast_shadows", True)))
+    if (d.get("settings") or {}).get("trees_3d") not in (False, "flat"):
+        trees_3d(groups, materials, main_fn, d, col, y_off, tw, log)
+        grass_tufts(groups, materials, main_fn, ml_zones, ground, road, d, col, y_off, log)
+    lift_dark(groups, materials, None, d, col, y_off, tw, log)
+    lift_dark(groups, materials, ground, d, col, y_off, tw, log)
+    coarse_grain(groups, materials, ground, d, col, y_off, tw, log)
     meshes = []
     for key, parts in groups.items():
         mm = materials[key]
-        dbl = mm["kind"] in ("cutout", "cutout_detail") and (d["materials"].get(key.split("|")[0]) or {}).get("two_sided", True)
+        dbl = mm["kind"] in ("cutout", "cutout_detail") and not mm.get("both_sides") and (d["materials"].get(key.split("|")[0]) or {}).get("two_sided", True)
         chunk, nv = [], 0
         for part in parts + [None]:
             need = len(part[0]) * (2 if dbl else 1) if part is not None else 0
@@ -448,10 +497,51 @@ def build(pr, out_dir, log=print):
     os.makedirs(vis, exist_ok=True)
     pickle.dump(meshes, open(os.path.join(vis, "meshes.pkl"), "wb"), protocol=4)
     materials = {k: v for k, v in materials.items() if k in groups}       # zones replace their layered parent; unused ones stay out
-    used = {s for o in materials.values() for s in (o["main"], o["normal"], o["ms"], o["detail"], o["emis"], o.get("detail_normal")) if s}
+    used = {s for o in materials.values() for s in (o["main"], o["normal"], o["ms"], o["detail"], o["emis"], o.get("detail_normal"), o.get("black")) if s}
     json.dump(dict(materials=materials, textures={k: v for k, v in tw.kinds.items() if k in used}),
               open(os.path.join(vis, "materials.json"), "w"), indent=0)
     return dict(meshes=len(meshes), verts=nverts, textures=len(used))
+
+
+def trees_3d(groups, materials, main_fn, d, col, y_off, tw, log):
+    """The flat trees near the track become 3D ones (trees.py), in place: groups and materials gain one material per tree picture."""
+    from . import trees as TR
+    parts = {}
+    for k in groups:
+        mm, src = materials[k], d["materials"].get(k) or {}
+        text = " ".join(str(x or "") for x in (k, src.get("texture"), src.get("shader"), mm["main"]))
+        if mm["kind"] == "cutout" and k in main_fn and (src.get("shader") or "").lower() != "ksgrass" and TR.NAME.search(text) \
+                and not TR.NOT.search(k.split("::")[-1]):
+            parts[k] = groups[k]
+    pts = (d.get("line") or {}).get("points") or []
+    route = to_h5(np.asarray(pts, np.float64)[:, :3], y_off) if len(pts) > 2 else col["road_v"]
+    if not parts or not len(route):
+        return
+    img = {}
+
+    def picture(k):
+        if k not in img:
+            img.clear()                      # one at a time: a 4096 picture is 268 MB in floats
+            img[k] = main_fn[k]()
+        return img[k]
+    rest, new = TR.convert(parts, route, picture, log=log)
+    for k in parts:
+        if k in rest:
+            groups[k] = rest[k]
+        else:
+            del groups[k]
+    for i, (k, model, g) in enumerate(new):
+        name = f"{k}|3d{i}"
+        o = dict(materials[k])
+        o.update(name=name, kind="cutout", both_sides=True, glossiness=0.05, matt=True, detail=None, emis=None, emis_col=[0, 0, 0])
+        o["main"] = tw.add(f"{materials[k]['main']}_tree3d_{TR.VERSION}_{'_'.join(str(x) for x in model.key[1:])}", "albedo_a", lambda m=model: m.sheet, alpha_test=True,
+                           foliage=True)
+        o["normal"] = tw.add("TS_flat_normal", "normal", lambda: np.dstack([np.ones((4, 4)), np.full((4, 4), 0.5), np.zeros((4, 4)),
+                                                                              np.full((4, 4), 0.5)]).astype(np.float32))
+        o["ms"] = tw.add("TS_mg05", "mg", lambda: np.dstack([np.zeros((4, 4, 3)), np.full((4, 4), 0.05)]).astype(np.float32))
+        o["black"] = tw.add("TS_black", "mg", lambda: np.zeros((4, 4, 4), np.float32))
+        materials[name] = o
+        groups[name] = g
 
 
 def src_key(m):
@@ -464,16 +554,288 @@ def src_key(m):
     return k
 
 
+LUM = np.array([0.2126, 0.7152, 0.0722])
+
+
+def grass_tufts(groups, materials, main_fn, ml_zones, ground, road, d, col, y_off, log):
+    """The upright grass near the track: short tufts instead of long strips (trees.tufts), in the tone of the grass they stand in (AC's grass
+    shader takes its shade from the ground; drawn plainly the strips stand out pale)."""
+    from . import trees as TR
+    grass = {k: g for k, g in groups.items() if materials[k]["kind"] == "cutout" and k in main_fn and "|" not in k
+             and ((d["materials"].get(k) or {}).get("shader") or "").lower() == "ksgrass"}
+    if not grass:
+        return
+    pts = (d.get("line") or {}).get("points") or []
+    route = to_h5(np.asarray(pts, np.float64)[:, :3], y_off) if len(pts) > 2 else col["road_v"]
+    if len(route):
+        groups.update(TR.tufts(grass, route, log=log, road=TR.on_road(col["road_v"], col["road_t"]) if "road_t" in col else None))
+    else:
+        return
+    # the ground they stand in: the green ground with the largest area within 40 m of the racing line
+    from scipy.spatial import cKDTree
+    near = cKDTree(route[:, [0, 2]])
+    size = {}
+    for k, g in groups.items():
+        b = k.split("|")[0]
+        if b in ground and b not in road:
+            for P, _, _, T, _ in g:
+                by = near.query(P[T].mean(1)[:, [0, 2]], distance_upper_bound=40.0)[0] < 40.0
+                T = T[by]
+                size[b] = size.get(b, 0) + float(np.abs(np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]])[:, 1]).sum())
+    tone = None
+    for k in sorted(size, key=lambda x: -size[x])[:8]:
+        if k in ml_zones:
+            c = AL.bake(ml_zones[k][2], ml_zones[k][0], cap=256)
+        elif k in main_fn:
+            c = main_fn[k]()[::4, ::4, :3]
+        else:
+            continue
+        c = srgb_to_lin(c.reshape(-1, 3)).mean(0)
+        if c[1] > 1.05 * c[0] and c[1] > 1.2 * c[2]:
+            tone = c
+            break
+    if tone is None:
+        return
+    for k in grass:
+        a = main_fn[k]()[::2, ::2]
+        w = a[..., 3] > 0.5
+        if w.sum() < 50:
+            continue
+        own = srgb_to_lin(a[..., :3][w]).mean(0)
+        # as bright as that ground, in its own hue (blades catch a little more light), never brighter than its own picture
+        c = np.full(3, np.clip(1.15 * tone @ LUM / max(own @ LUM, 1e-3), 0.1, 1.0))
+        materials[k]["color"] = [float(x) for x in lin_to_srgb(c)] + [1.0]
+
+
+ROAD_MIN = 0.06               # what asphalt reflects at least, linear (ROAD_LIN's lower end; Long Beach's texture has 0.011, Road America 0.019)
+
+
+GRASS_MIN = 0.055             # the same for grass (Road America's has 0.024, Five Flags' 0.010; mown grass is 0.05-0.1)
+
+
+def lift_curve(m, least=ROAD_MIN):
+    """The factor on a surface's dark tones that brings its usual brightness m to least (1 = leave it)."""
+    return float(np.clip(1 + (least / max(m, 1e-4) - 1) * (1 + (m / 0.08) ** 2), 1.0, 7.0))
+
+
+def lifted(make, g):
+    """dark tones x g, light ones (paint, kerbs) as they are; steadily rising, so what was lighter stays lighter"""
+    def f():
+        a = np.array(make(), np.float32)
+        ln = srgb_to_lin(np.clip(a[..., :3], 0, 1))
+        y = (ln @ LUM)[..., None]
+        k = 1 + (g - 1) / (1 + (y / 0.08) ** 2)
+        ln = ln * k
+        # a dark texture's colour is stronger than the surface's (Five Flags' grass turned neon green): the more light, the more it is evened out
+        grey = 0.35 * (1 - 1 / k)
+        a[..., :3] = lin_to_srgb(np.clip(ln * (1 - grey) + (ln @ LUM)[..., None] * grey, 0, 1))
+        return a
+    return f
+
+
+def lift_dark(groups, materials, ground, d, col, y_off, tw, log):
+    """AC draws its near black road textures lighter with its own exposure. Under Heat 5's light they'd be black holes in which no detail
+    shows: one curve for every road surface of the track, from what the road by the racing line is mostly like.
+    ground: the same for the ground beside the road instead, from what its grass is mostly like."""
+    use = lambda k, o: (o["road"] if ground is None else k.split("|")[0] in ground and not o["road"]) and o["kind"] in ("opaque", "detail") and o["main"] in tw.makes
+    reach, least = (8.0, ROAD_MIN) if ground is None else (40.0, GRASS_MIN)
+    from scipy.spatial import cKDTree
+    pts = (d.get("line") or {}).get("points") or []
+    route = to_h5(np.asarray(pts, np.float64)[:, :3], y_off) if len(pts) > 2 else col["road_v"]
+    if not len(route):
+        return
+    near = cKDTree(route[:, [0, 2]])
+    area = {}
+    for k, g in groups.items():
+        o = materials[k]
+        if use(k, o):
+            for P, _, _, T, _ in g:
+                T = T[near.query(P[T].mean(1)[:, [0, 2]], distance_upper_bound=reach)[0] < reach]
+                area[o["main"]] = area.get(o["main"], 0) + float(np.abs(np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]])[:, 1]).sum())
+    if not area:
+        return
+    top, tone = [], []
+    for s in sorted(area, key=lambda s: -area[s])[:4 if ground is None else 8]:
+        c = srgb_to_lin(np.clip(tw.makes[s]()[::4, ::4, :3], 0, 1)).reshape(-1, 3)
+        r = c.mean(0)
+        if ground is None or (r[1] > 0.93 * r[0] and r[2] < 0.8 * r[1]) or r @ LUM < 0.03:      # grass (Hickory's is a near black brown), not sand or concrete
+            top.append(s)
+            tone.append(float(np.median(c @ LUM)))
+    if not top:
+        return
+    order = np.argsort(tone)
+    w = np.cumsum([area[top[i]] for i in order])
+    m = tone[order[int(np.searchsorted(w, w[-1] / 2))]]
+    g = round(lift_curve(m, least), 1)
+    if g < 1.1:
+        return
+    new = {}
+    for k in groups:
+        o = materials[k]
+        if ground is not None and o["kind"] == "cutout" and ((d["materials"].get(k) or {}).get("shader") or "").lower() == "ksgrass":
+            c = srgb_to_lin(np.asarray(o["color"][:3], np.float64)) * (1 + (g - 1) / (1 + (m / 0.08) ** 2))      # the blades follow their ground
+            o["color"] = [float(x) for x in lin_to_srgb(np.clip(c, 0, 1))] + [1.0]
+        if use(k, o):
+            s = o["main"]
+            if s not in new:
+                new[s] = tw.add(f"lift3_{g:.1f}_{s}", make=lifted(tw.makes[s], g), **tw.args[s])
+            o["main"] = new[s]
+    what = "road" if ground is None else "grass"
+    log(f"  {what}: its texture reflects {100 * m:.1f}% of the light, near black in Heat 5: dark tones x {g:.1f} on {len(new)} {what} textures")
+
+
+BIG_M, BIG_MAX = 5.0, 14      # m: about one repeat of a surface's large tile; how many surfaces get one (4 MB of texture each)
+
+
+def coarse_grain(groups, materials, ground, d, col, y_off, tw, log):
+    """The surfaces most of the ground by the racing line is made of get their detail on a large tile: the track's own grain n x n times with
+    the same grain at 2 or 3 larger sizes over it. AC's asphalt grain is millimetres wide, so a few metres ahead it averages out to one flat
+    grey; the larger sizes are what stays visible down the road."""
+    from scipy.spatial import cKDTree
+    pts = (d.get("line") or {}).get("points") or []
+    route = to_h5(np.asarray(pts, np.float64)[:, :3], y_off) if len(pts) > 2 else col["road_v"]
+    if not len(route):
+        return
+    near = cKDTree(route[:, [0, 2]])
+    area = {}
+    for k, g in groups.items():
+        o = materials[k]
+        if k.split("|")[0] not in ground or o["kind"] != "detail" or o["detail"] not in tw.makes:
+            continue
+        for P, _, _, T, _ in g:
+            T = T[near.query(P[T].mean(1)[:, [0, 2]], distance_upper_bound=15.0)[0] < 15.0]
+            area[k] = area.get(k, 0) + float(np.abs(np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]])[:, 1]).sum()) / 2
+    done = 0
+    for k in sorted((k for k in area if area[k] > 200), key=lambda k: -area[k])[:BIG_MAX]:
+        o = materials[k]
+        st = abs(o["detail_st"][0])
+        if not st or abs(o["detail_st"][1]) != st:
+            continue
+        one = (1.0 if o["uvsec"] else ground[k.split("|")[0]] * 10.24) / st      # m per repeat
+        if one > 9:
+            continue
+        n = int(np.clip(2 ** np.round(np.log2(BIG_M / one)), 2, 8))
+        for slot, kind in (("detail", "detail"), ("detail_normal", "normal")):
+            s = o.get(slot)
+            if s in tw.makes:
+                o[slot] = tw.add(f"big{n}_{s}", kind, big_tile(tw.makes[s], n, kind == "normal", tw.makes[o["detail"]] if kind == "normal" else None),
+                                 cap=2048, hold=0.15 if kind == "detail" else 0.0)
+        o["detail_st"] = [x / n for x in o["detail_st"][:2]] + list(o["detail_st"][2:])
+        done += 1
+    log(f"  ground detail: {done} surfaces by the racing line got a larger tile of their own grain")
+
+
+def big_tile(make, n, normal, _=None, size=2048):
+    """make() n x n times on one tile, with its own grain once and twice over the whole tile on top (see coarse_grain)"""
+    def f():
+        a = np.clip(make(), 0, 1).astype(np.float32)
+        S = min(size, max(a.shape[0], a.shape[1]) * n)
+        c = S // n
+        fit = lambda im, w: np.asarray(Image.fromarray((im * 255 + 0.5).astype(np.uint8), "RGBA").resize((w, w), Image.LANCZOS), np.float32) / 255
+        t = np.tile(fit(a, c), (n, n, 1))
+        if normal:                                                              # x in alpha, y in green (normal_img)
+            wide = fit(a, S)
+            for i in (1, 3):
+                t[..., i] = np.clip(t[..., i] + 0.5 * (wide[..., i] - wide[..., i].mean()), 0, 1)
+            return t
+        r = srgb_to_lin(t[..., :3])
+        mean = r.mean((0, 1))
+        for reps, amp, shift in ((1, 0.17, 0.0), (2, 0.14, 0.37)) if n > 2 else ((1, 0.17, 0.0),):
+            g = fit(a, S // reps)[..., :3].mean(-1)
+            g = gaussian_filter(g, 1.0 * n / reps / 2, mode="wrap")
+            z = np.clip((g - g.mean()) / max(float(g.std()), 1e-4), -2.2, 2.2)
+            z = np.roll(np.tile(z, (reps, reps)), int(shift * S), (0, 1))
+            r *= (1 + amp * z)[..., None]
+        r *= mean / np.maximum(r.mean((0, 1)), 1e-5)
+        return np.dstack([lin_to_srgb(np.clip(r, 0, 1)), np.ones(r.shape[:2], np.float32)])
+    return f
+
+
+SELF_M = 3.0                     # m: one repeat of a self-made ground detail
+
+
+def ground_materials(pr, road):
+    """{material: cm per texel} of the surfaces that lie on the ground: road-class ones and every opaque material with 300 m2 or more, most of it
+    level. Backdrop land (coarser than a metre a texel) is not: nobody gets near it."""
+    acc = {}
+    for o in pr.d["objects"]:
+        if o.get("deleted") or not o.get("render", True):
+            continue
+        k = pr.d["meshes"][o["mesh"]].get("material")
+        m = pr.d["materials"].get(k) or {}
+        if not k or m.get("alpha", "opaque") != "opaque":
+            continue
+        P, T, _, U = pr.object_world(o)
+        if not len(T) or U is None:
+            continue
+        T = np.asarray(T, np.int64)
+        f = np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]])
+        U = np.asarray(U, np.float64)
+        a, b = U[T[:, 1]] - U[T[:, 0]], U[T[:, 2]] - U[T[:, 0]]
+        x = acc.setdefault(k, np.zeros(3))
+        x += [np.linalg.norm(f, axis=1).sum() / 2, np.abs(f[:, 1]).sum() / 2, np.abs(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]).sum() / 2]
+    out = {}
+    for k, (area, level, uv) in acc.items():
+        if level < 0.8 * area or (k not in road and area < 300):
+            continue
+        cm = 100 * float(np.sqrt(area / max(uv, 1e-9))) / 1024                   # as if the picture were 1024 wide: a scale, not a measurement
+        if cm < 100 or k in road:
+            out[k] = cm
+    return out
+
+
+def gloss_img(a, sm):
+    """AC's txMaps -> smoothness in alpha: the material's own value on average, more and less where the map says so"""
+    def f():
+        r = np.sqrt(np.clip(a[..., 0] * a[..., 1], 0, 1))
+        r = np.ones_like(r) if r.mean() < 0.02 else np.clip(r / r.mean(), 0, 3)
+        z = np.full_like(r, SPEC)
+        return np.dstack([z, z, z, np.clip(sm * r, 0, 0.85)]).astype(np.float32)
+    return f
+
+
+def relief(a, normal=0.16):
+    """a normal map out of a detail picture: its light grains stand up, the dark gaps lie low (tiles like the picture does)"""
+    def f():
+        from scipy.ndimage import gaussian_filter
+        h = gaussian_filter(a[..., :3].mean(-1), 0.7, mode="wrap")
+        dx, dy = np.roll(h, -1, 1) - np.roll(h, 1, 1), np.roll(h, -1, 0) - np.roll(h, 1, 0)
+        k = normal / max(float(np.sqrt((dx ** 2 + dy ** 2).mean() / 2)), 1e-5)
+        x, y = np.clip(-dx * k, -0.8, 0.8), np.clip(-dy * k, -0.8, 0.8)
+        return normal_img(np.dstack([x * 0.5 + 0.5, y * 0.5 + 0.5, np.ones_like(x), np.ones_like(x)]))()
+    return f
+
+
+def self_detail(make, w, normal=False):
+    """The fine structure of a ground picture as a tile: its middle part without the large shades, edges blended so that it repeats."""
+    def f():
+        from scipy.ndimage import gaussian_filter
+        a = make()
+        n = min(512, a.shape[0], a.shape[1])
+        y, x = (a.shape[0] - n) // 2, (a.shape[1] - n) // 2
+        c = a[y:y + n, x:x + n, :3].astype(np.float32)
+        c = np.clip(c / np.maximum(gaussian_filter(c, (n / 24, n / 24, 0), mode="nearest"), 0.02), 0.2, 3)
+        r = np.linspace(0, 1, n, endpoint=False)
+        r = np.clip(np.abs(r - 0.5) * 2, 0, 1) ** 3                              # 1 at the edges: there the half-shifted copy shows
+        e = np.maximum(r[:, None], r[None, :])[..., None]
+        c = c * (1 - e) + np.roll(c, (n // 2, n // 2), (0, 1)) * e
+        c = np.dstack([c / 3, np.ones(c.shape[:2], np.float32)])
+        if not normal:
+            sd = float((c[..., :3].mean(-1) * 3).std())
+            return grain(c, min(w * 0.22 / max(sd, 0.02), 2.5))()
+        return relief(c)()
+    return f
+
+
 def grain(g_rgba, w):
     """MULX2 grain around 1.0 (Laguna Seca ls_visual grain_job): AC's colour factor in sRGB is 1 + w (g / mean(g) - 1); linear ~ ^2.2;
     Standard multiplies detail x 4.59 in a linear project, so the mean maps to neutral."""
     def f():
-        g = g_rgba[..., :3].mean(-1)
-        fs = np.clip(1 + w * (g / max(g.mean(), 1e-4) - 1), 0, None)
+        g = g_rgba[..., :3]
+        fs = np.clip(1 + w * (g / np.maximum(g.mean((0, 1)), 1e-2) - 1), 0, None)      # each channel round its own mean: the colour stays
         lin = fs ** 2.2
-        r = np.clip(lin / max(lin.mean(), 1e-4), 0, 4) / DOUBLE
-        s = lin_to_srgb(r)
-        return np.dstack([s, s, s, np.ones_like(s)])
+        r = np.clip(lin / np.maximum(lin.mean((0, 1)), 1e-4), 0, 4) / DOUBLE
+        return np.dstack([lin_to_srgb(r), np.ones(r.shape[:2], r.dtype)])
     return f
 
 
@@ -514,10 +876,10 @@ def ml_bake(tex, tx, p, kimg, ok, is_road, cap=2048):
     return f
 
 
-def ml_main(tex, L, is_asph):
+def ml_main(tex, L, is_asph, is_road=False):
     """A layered material's colour without its fine detail (aclayers.bake); the main asphalt keeps Heat 5's stock road brightness."""
     def f():
-        col = AL.bake(tex, L, cap=CAP["road"] if is_asph else 2048)
+        col = AL.bake(tex, L, cap=CAP["road"] if is_road else 2048)
         if is_asph:
             ln = srgb_to_lin(col)
             mean = float(ln.mean())

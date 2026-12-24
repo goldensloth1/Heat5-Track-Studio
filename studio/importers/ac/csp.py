@@ -13,6 +13,7 @@ Applied to the scene (what a daytime Heat 5 track can show):
   change is limited to those meshes (their material is copied, like CSP does).
 - MODEL_REPLACEMENT: HIDE (those meshes are left out of the game), FILE + INSERT / INSERT_AFTER (an extra kn5 is imported and
   placed there).
+- TREES: the 3D trees of its lists are placed (csptrees.py), unless the section is switched off (ACTIVE = 0).
 - GRASS_FX GRASS_MATERIALS: marked as grass (tags.csp_grass).
 Kept on the materials for later (tags.csp_conditional): changes that only happen under a CONDITION (night lights, blinking).
 Reported, not converted (Heat 5 has no way to show them): lights, rain, 3D grass, wind, sky/fog, animations, scriptable displays,
@@ -27,7 +28,7 @@ KNOWN_SKIP = {
     "LIGHT": "night lights", "LIGHT_SERIES": "night lights", "LIGHTING": "CSP lighting values", "LIGHT_POLLUTION": "night sky glow",
     "BOUNCED_LIGHT": "CSP bounced light", "DISTANT_GLOW": "night glow", "EXTRA_FX_EMISSIVE": "glow effect",
     "RAIN_FX": "rain", "GRASS_FX_ADJUSTMENT": "3D grass", "GRASS_FX_CONFIGURATION": "3D grass", "GRASS_FX_TEXTURE_GROUP": "3D grass",
-    "GRASS": "3D grass", "TREES": "CSP generated trees", "WIND": "wind", "SOL": "Sol sky", "ANIMATED": "animations (helicopters, flags…)",
+    "GRASS": "3D grass", "WIND": "wind", "SOL": "Sol sky", "ANIMATED": "animations (helicopters, flags…)",
     "CONDITION": "conditions (used by the entries above)", "EVENT": "sound events", "SOUNDBANK": "sounds", "SMOKE": "smoke",
     "SCRIPTABLE_DISPLAY": "script displays", "SPECTATORS": "animated crowd", "TRACK": "CSP track points", "ABOUT": "config info",
     "BASIC": "config flags", "DEFAULTS": "template defaults", "MIXIN": "templates", "TEMPLATE": "templates", "FUNCTION": "templates",
@@ -40,7 +41,7 @@ KNOWN_SKIP = {
     "MODIFIED BY BLM LIGHTS": "config info",
 }
 QUIET = {"includes (read)", "templates", "template defaults", "config info", "config flags", "conditions (used by the entries above)"}
-APPLY = ("SHADER_REPLACEMENT", "SHADER", "MATERIAL_ADJUSTMENT", "MATERIAL", "MODEL_REPLACEMENT", "GRASS_FX", "INCLUDE")
+APPLY = ("SHADER_REPLACEMENT", "SHADER", "MATERIAL_ADJUSTMENT", "MATERIAL", "MODEL_REPLACEMENT", "GRASS_FX", "TREES", "INCLUDE")
 
 
 # ------------------------------------------------------------------------------------------------ config files
@@ -215,7 +216,7 @@ def apply(scene, store, track_folder, layout=None, ac_tracks_dir=None, tex_by_na
     """Apply a track's CSP config to an imported scene (in place). -> report dict (also the import log)."""
     ac_root = ac_root_of(track_folder, ac_tracks_dir)
     cfg = find_config(track_folder, layout, ac_root)
-    rep = {"config": cfg, "applied": {}, "conditional": 0, "skipped": {}, "notes": [], "hidden": 0, "inserted": []}
+    rep = {"config": cfg, "applied": {}, "conditional": 0, "skipped": {}, "notes": [], "hidden": 0, "inserted": [], "trees": []}
     if not cfg:
         return rep
     secs = parse(cfg, track_folder, ac_root, rep["notes"])
@@ -389,6 +390,8 @@ def apply(scene, store, track_folder, layout=None, ac_tracks_dir=None, tex_by_na
                         nodes[n].setdefault("tags", {})["csp_hidden"] = True
                         rep["hidden"] += 1
                 count("mesh adjustment")
+        elif kind == "TREES":
+            rep["trees"].append(sec)                 # placed once the racing line is known (importer2 -> csptrees.add)
         elif kind == "GRASS_FX":
             pats, _, _ = _matcher(_list(sec.get("GRASS_MATERIALS")))
             for m in mats.values():

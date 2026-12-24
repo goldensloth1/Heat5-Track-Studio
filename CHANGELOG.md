@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.0.10
+
+Better looking tracks: trees, roads and grass. Build a track again to get the new look; import it again to also get Assetto Corsa's CSP trees.
+Checked in a preview and in the built files, not yet in the game.
+
+- **3D trees.** Flat picture trees near the track are rebuilt with a round trunk, branches and a full crown, made only from the track's own tree
+  pictures. Assetto Corsa tracks that come with CSP 3D trees now bring those along too. Trees far from the track stay flat to keep the game
+  fast. Track details > Trees and grass switches back to the flat ones.
+- **Sharper roads and ground on Assetto Corsa tracks.** Road pictures keep their full resolution, the fine detail keeps its colour, AC's gloss maps
+  are used, and asphalt, grass and gravel get fine relief. Surfaces without any close-up detail get it from their own picture.
+- **Fixed: no close-up detail on road and grass on 11 of the base tracks** (Chicagoland, Darlington, Indianapolis and its road course, Las
+  Vegas, Martinsville, Michigan, Richmond, Road America, Texas, Watkins Glen). The build left the detail pictures out there.
+- The road's and the grass's grain now stays visible further down the track, and ground is drawn sharp at a low angle.
+- Roads and grass that came out nearly black are brighter. Paint and kerbs stay as they are.
+- Grass and leaves no longer have a pale, shiny film when you look towards the sun.
+- Long, straight grass strips near the track become loose tufts as bright as the ground they stand in, and stay off the road.
+- **Fixed: "the project is open in another studio" when no other studio is open.** After a crash the project could stay locked for good. The
+  studio now checks that the other studio is really still running, and the message has a **Take over** button.
+- A studio window whose project was taken over by another window can't write into it any more.
+
 ## 1.0.9
 
 - **Fixed: "NASCAR Heat 5 was not found"** when the game is in a Steam library that Steam's own list doesn't name (for example

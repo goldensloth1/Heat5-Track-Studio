@@ -19,7 +19,7 @@ from ..core import tsm
 from ..core.fsutil import read_json
 
 TRACK_KEYS = ("info", "surfaces", "line", "pit", "sf", "grid", "gates", "cameras", "events", "notes")
-SETTINGS_KEYS = ("donor_choice", "h5_donor_choice", "h5_id", "h5_multilevel", "version", "ai_pace", "ai", "cup_lap_target", "cut_tolerance", "cut_penalty",
+SETTINGS_KEYS = ("donor_choice", "trees_3d", "h5_donor_choice", "h5_id", "h5_multilevel", "version", "ai_pace", "ai", "cup_lap_target", "cut_tolerance", "cut_penalty",
                  "starter_decision", "source_author", "enhance")
 PLACEMENT = re.compile(r"^(?P<model>.+?)#(?P<n>\d+) (?P<part>.*)$")
 NR_GROUP_CATEGORY = {"track surface": "surface", "walls": "wall", "ground": "terrain", "horizon": "sky"}

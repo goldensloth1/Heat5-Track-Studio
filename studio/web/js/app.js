@@ -222,10 +222,23 @@ async function importTrack(d) {
 }
 
 // ================================================================ editor
-async function openProject(pid) {
+function askTakeOver(pid, why) {
+  const m = modal('This project is open in another studio', `<p>${esc(why[0].toUpperCase() + why.slice(1))}.</p>
+    <p>Look for another Heat 5 Track Studio window first. <b>If there is none, you can safely take the project over:</b> a studio that crashed or
+    didn't close properly left its mark on it. Nothing you saved is lost.</p>
+    <p class="muted small">If another window does have it open, that window can't save this project any more.</p>
+    <div class="f"><button class="primary" id="take-over">Take over</button> <button id="take-no">Cancel</button></div>`);
+  $('#take-over', m).onclick = () => { $('#modal').classList.add('hidden'); openProject(pid, true); };
+  $('#take-no', m).onclick = () => $('#modal').classList.add('hidden');
+}
+async function openProject(pid, takeOver = false) {
   let d;
-  try { d = await post(`/api/p/${pid}/open`); }
-  catch (e) { toast(e.message, true); return; }
+  try { d = await post(`/api/p/${pid}/open`, { take_over: takeOver }); }
+  catch (e) {
+    if (!S.docs) $('#home').classList.contains('hidden') && showHome();      // opened by its address: not an empty window
+    if (e.body?.locked && !takeOver) askTakeOver(pid, e.message); else toast(e.message, true);
+    return;
+  }
   S.pid = pid; S.docs = { scene: d.scene, track: d.track, settings: d.settings };
   S.sel = []; S.open = new Set(d.scene.roots.length <= 3 ? d.scene.roots : []); S.mats = null; S.matSel = null;
   location.hash = 'project=' + pid;

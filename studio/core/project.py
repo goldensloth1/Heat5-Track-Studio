@@ -48,23 +48,61 @@ def empty_track():
             "events": {}, "notes": []}
 
 
-def _pid_alive(pid):
-    if pid == os.getpid():
-        return True
+def _process(pid):
+    """-> (when it started, its program's file name) of a running process, or None. The start time is Windows' own number (100 ns since
+    1601): with it a process number that was given to another program later is told apart."""
+    if os.name != "nt":
+        try:
+            os.kill(int(pid), 0)
+            return 0, "python"
+        except (OSError, ValueError, TypeError):
+            return None
+    import ctypes
+    from ctypes import wintypes as W
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.OpenProcess.restype, k.OpenProcess.argtypes = W.HANDLE, [W.DWORD, W.BOOL, W.DWORD]
+    k.CloseHandle.argtypes = [W.HANDLE]
+    k.GetExitCodeProcess.argtypes = [W.HANDLE, ctypes.POINTER(W.DWORD)]
+    k.GetProcessTimes.argtypes = [W.HANDLE] + [ctypes.POINTER(W.FILETIME)] * 4
+    k.QueryFullProcessImageNameW.argtypes = [W.HANDLE, W.DWORD, W.LPWSTR, ctypes.POINTER(W.DWORD)]
     try:
-        if os.name == "nt":
-            import ctypes
-            h = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
-            if not h:
-                return False
-            code = ctypes.c_ulong()
-            ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
-            ctypes.windll.kernel32.CloseHandle(h)
-            return code.value == 259  # STILL_ACTIVE
-        os.kill(int(pid), 0)
-        return True
-    except Exception:
+        h = k.OpenProcess(0x1000, False, int(pid))                  # PROCESS_QUERY_LIMITED_INFORMATION
+    except (ValueError, TypeError, ctypes.ArgumentError):
+        return None
+    if not h:
+        return None
+    try:
+        code, t = W.DWORD(), [W.FILETIME() for _ in range(4)]
+        if not k.GetExitCodeProcess(h, ctypes.byref(code)) or code.value != 259:      # STILL_ACTIVE
+            return None
+        if not k.GetProcessTimes(h, *(ctypes.byref(x) for x in t)):
+            return None
+        buf, n = ctypes.create_unicode_buffer(32768), W.DWORD(32768)
+        name = buf.value if k.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)) else ""
+        return (t[0].dwHighDateTime << 32) + t[0].dwLowDateTime, os.path.basename(name).lower()
+    finally:
+        k.CloseHandle(h)
+
+
+def _lock_live(info):
+    """Is the studio that wrote this .lock still running? A crashed one leaves its lock behind, and Windows gives its process number to
+    any other program later: then the project stayed locked for good."""
+    pid = info.get("pid")
+    if pid == os.getpid():
         return False
+    p = _process(pid)
+    if p is None:
+        return False
+    start, name = p
+    if isinstance(info.get("start"), int):                          # written by 1.0.10 or newer: exact
+        return start == info["start"]
+    if not name.startswith(("python", "heat 5 track studio")):
+        return False
+    try:
+        since = time.mktime(time.strptime(str(info.get("since")), "%Y-%m-%dT%H:%M:%S"))
+    except (ValueError, OverflowError):
+        return True
+    return start / 1e7 - 11644473600 <= since + 2                   # started before it took the lock
 
 
 class History:
@@ -208,19 +246,20 @@ class Project:
         return cls.open(folder)
 
     @classmethod
-    def open(cls, folder, readonly=False):
+    def open(cls, folder, readonly=False, take_over=False):
+        """take_over: even when another studio window seems to have it open (the user said so); that one can't save any more"""
         pr = cls(folder)
-        pr._open(readonly)
+        pr._open(readonly, take_over)
         return pr
 
-    def _open(self, readonly):
+    def _open(self, readonly, take_over=False):
         if not os.path.exists(self.p("project.json")):
             raise ProjectError(f"no project in {self.folder}")
         self.header = read_json(self.p("project.json"))
         if self.header.get("schema") != SCHEMA:
             raise ProjectError(f"project schema {self.header.get('schema')} (this studio reads {SCHEMA}): migrate it first")
         if not readonly:
-            self._take_lock()
+            self._take_lock(take_over)
         self.readonly = readonly
         self.hist = History(self.p("history.jsonl"))
         if self.hist.bad_tail:
@@ -262,26 +301,49 @@ class Project:
         if self._dirty and not self.readonly:
             self.flush()
 
-    def _take_lock(self):
+    def _take_lock(self, take_over=False):
         lp = self.p(".lock")
-        info = read_json(lp) if os.path.exists(lp) else None
-        if info and info.get("pid") != os.getpid() and _pid_alive(info.get("pid", -1)):
+        try:
+            info = read_json(lp) if os.path.exists(lp) else None
+        except (OSError, ValueError):                               # cut off by a crash
+            info = {}
+        if info is not None and not isinstance(info, dict):
+            info = {}
+        if info and not take_over and _lock_live(info):
             raise LockedError(f"the project is open in another studio (pid {info.get('pid')}, since {info.get('since')})")
-        if info and info.get("pid") != os.getpid():
-            self.notes.append(f"took over a lock left by pid {info.get('pid')} (that studio is gone)")
-        write_json(lp, {"pid": os.getpid(), "since": now()})
+        if info is not None and info.get("pid") != os.getpid():
+            self.notes.append("took the project over from another studio window" if take_over else
+                              f"took over a lock left by pid {info.get('pid')} (that studio is gone)")
+        me = _process(os.getpid())
+        write_json(lp, {"pid": os.getpid(), "since": now(), "start": me[0] if me else None})
         self._locked = True
+
+    def is_mine(self):
+        """Another studio window may have taken the project over: this one must not write into its files any more"""
+        if not self._locked:
+            return True
+        try:
+            return (read_json(self.p(".lock")) or {}).get("pid") == os.getpid()
+        except (OSError, ValueError, AttributeError):
+            return False
+
+    def _check_mine(self):
+        if not self.is_mine():
+            raise LockedError("another studio window took this project over: nothing more is saved here. Go to the home page and open "
+                              "the project again")
 
     def close(self):
         with self._lock:
             if self._timer:
                 self._timer.cancel()
                 self._timer = None
-            if not getattr(self, "readonly", True):
+            mine = self.is_mine()
+            if not getattr(self, "readonly", True) and mine:
                 self.flush()
             if self._locked:
                 try:
-                    os.remove(self.p(".lock"))
+                    if mine:
+                        os.remove(self.p(".lock"))
                 except OSError:
                     pass
                 self._locked = False
@@ -333,6 +395,7 @@ class Project:
         if getattr(self, "readonly", False):
             raise ProjectError("project opened read only")
         with self._lock:
+            self._check_mine()
             rec, done = [], []      # done: (doc, path, previous value) for the rollback
             touched = {c["doc"] for c in changes}
             for d in touched:
@@ -390,6 +453,7 @@ class Project:
 
     def undo(self):
         with self._lock:
+            self._check_mine()
             if not self.hist.cursor:
                 return None
             op = self.hist.ops[self.hist.cursor]
@@ -401,6 +465,7 @@ class Project:
 
     def redo(self):
         with self._lock:
+            self._check_mine()
             nxt = self.hist.redo_target()
             if nxt is None:
                 return None
@@ -441,6 +506,8 @@ class Project:
 
     def flush(self):
         with self._lock:
+            if self._dirty:
+                self._check_mine()
             for name in sorted(self._dirty):
                 write_json(self.p(name + ".json"), self.docs[name])
             if self._dirty:

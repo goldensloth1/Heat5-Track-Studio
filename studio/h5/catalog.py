@@ -49,6 +49,26 @@ DISPLAY = {"autoclub": "Auto Club", "canadiantire": "Canadian Tire", "charlotte_
 KW = {"opaque": "_EMISSION _METALLICGLOSSMAP _NORMALMAP", "detail": "_DETAIL_MULX2 _EMISSION _METALLICGLOSSMAP _NORMALMAP",
       "cutout": "_ALPHATEST_ON _EMISSION _METALLICGLOSSMAP _NORMALMAP",
       "cutout_detail": "_ALPHATEST_ON _DETAIL_MULX2 _EMISSION _METALLICGLOSSMAP _NORMALMAP", "blend": "_ALPHABLEND_ON _EMISSION"}
+# the same for "Standard (Specular setup)": with a black specular map Unity leaves the shine out altogether (true Lambert). Grass, soil and
+# leaves use it: the plain Standard shader puts a pale glare on them against the sun however rough they are
+MATT = {"matt": "_EMISSION _NORMALMAP _SPECGLOSSMAP", "matt_detail": "_DETAIL_MULX2 _EMISSION _NORMALMAP _SPECGLOSSMAP",
+        "matt_cutout": "_ALPHATEST_ON _EMISSION _NORMALMAP _SPECGLOSSMAP",
+        "matt_cutout_detail": "_ALPHATEST_ON _DETAIL_MULX2 _EMISSION _NORMALMAP _SPECGLOSSMAP"}
+
+
+def pick_template(kind, matt, kw_map, have):
+    """Which template a material is written from -> (template, its keywords). have: the templates found in the base. 11 of the 30 asphalt
+    bases (Road America, Watkins Glen, Texas ...) have no Standard with a detail map, but all have the specular one: it draws the same
+    when its specular map says 0.04, so the road and the grass keep their close-up detail there."""
+    if kind == "decal":
+        return "decal", KW["blend"]
+    want = {"opaque": ["matt"], "detail": ["matt_detail"], "cutout": ["matt_cutout"], "cutout_detail": ["matt_cutout_detail", "matt_cutout"]}
+    plain = kw_map.get(kind, kind)
+    if matt or (kind == "detail" and plain != "detail"):
+        for t in want.get(kind, []):
+            if t in have:
+                return t, MATT[t]
+    return kind, KW[plain]
 GAMEPLAY = {"MGICenterline", "MGIGhostData", "MGIPitStalls", "MGISFLine", "MGITVCamera", "MGITVCamOrigin", "MGISurfaceType", "TimeOfDayToggle",
             "MGIProviderManager", "MGICustomCollisionSound", "MGICrowdSoundController", "MGIPhysicsPrefabWarehouse", "BlimpFlying"}
 
