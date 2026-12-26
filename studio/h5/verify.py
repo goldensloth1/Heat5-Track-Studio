@@ -146,8 +146,12 @@ def verify(path, col_npz, multilevel=False, log=print):
                 if mm["m_PathID"] in mats and mats[mm["m_PathID"]]["m_Name"].startswith("TS_"):
                     problems.append(f"scripted object {path(g)} carries our material {mats[mm['m_PathID']]['m_Name']}")
     names = {d["m_Name"]: gid for gid, d in gos.items()}
+    gpj = os.path.join(os.path.dirname(col_npz), "gameplay.json")
+    on_dirt = os.path.exists(gpj) and bool(json.load(open(gpj)).get("dirt"))
+    if on_dirt and "PitLine1" in names:
+        problems.append("a dirt track with a pit line: Heat 5 has no pit stops on dirt, the cars would stand in the pits")
     for need in ("Centerline", "PitLine1", "WallEntry1", "WallExit1", "FlagOffset", "MGITVCams"):
-        if need not in names:
+        if need not in names and not (on_dirt and need == "PitLine1"):
             problems.append("missing " + need)
     if "AIExceptions" in names:
         problems.append("AIExceptions not renamed")

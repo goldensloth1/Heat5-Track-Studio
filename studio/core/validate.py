@@ -82,7 +82,8 @@ def _r(rid):
 def x01(c):
     P, _ = c.line()
     if len(P) < 10:
-        return [_f(_r("X-01"), f"the AI line has {len(P)} points (at least 10 needed)", fix={"kind": "manual", "label": "draw the line"})]
+        return [_f(_r("X-01"), f"the AI line has {len(P)} points (at least 10 needed)"
+                   + ("; the NR2003 download has no raceline.lp, so it isn't a complete track" if not len(P) and (c.header.get("source") or {}).get("kind") == "nr2003" else ""), fix={"kind": "manual", "label": "draw the line"})]
 
 
 @rule("X-09", "Not a closed lap", "bad", "pre-build", blocks=True)
@@ -302,6 +303,16 @@ def t13(c):
     if len(far) and max(far) < 6.0:
         return [_f(_r("T-13"), f"beside the stalls the pit lane is at most {max(far):.1f} m from the racing line; Heat 5 needs 6 m or more", where=part[len(part) // 2],
                    fix={"kind": "manual", "label": "move the pit lane onto the pit road (Pit road step), or the racing line away from it"})]
+
+
+@rule("T-14", "The track has lights", "info", "pre-build")
+def t14(c):
+    if c.settings.get("time_of_day") in ("night", "both"):
+        return
+    from . import lamps
+    n = lamps.find(c.scene)[1]
+    if n >= 4:
+        return [_f(_r("T-14"), f"{n} lamps found: it can race at night too (Track details > Day or night)")]
 
 
 @rule("D-13", "Grid larger than the stalls", "info", "pre-build")

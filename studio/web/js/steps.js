@@ -20,7 +20,7 @@ const RULE_STEP = {
   'X-04': 'surfaces', 'C-02': 'surfaces', 'C-03': 'surfaces', 'C-04': 'surfaces',
   'C-05': 'look', 'C-06': 'look', 'X-07': 'look', 'X-08': 'look', 'X-10': 'look',
   'X-01': 'ai', 'X-09': 'ai', 'T-08': 'ai', 'D-01': 'ai', 'D-02': 'ai', 'D-05': 'ai', 'D-07': 'ai', 'C-01': 'ai', 'C-07': 'ai', 'H-05': 'ai',
-  'X-02': 'pits', 'T-07': 'pits', 'T-11': 'pits', 'T-12': 'pits', 'T-13': 'pits', 'H-03': 'pits', 'H-04': 'pits', 'P-40': 'pits',
+  'X-02': 'pits', 'T-07': 'pits', 'T-11': 'pits', 'T-12': 'pits', 'T-13': 'pits', 'T-14': 'info', 'H-03': 'pits', 'H-04': 'pits', 'P-40': 'pits',
   'X-03': 'start',
   'D-12': 'info', 'D-14': 'info', 'D-15': 'info',
   'X-00': 'build', 'C-09': 'build', 'H-01': 'build', 'H-02': 'build', 'H-06': 'build',
@@ -428,7 +428,7 @@ function tabAI(b) {
   race.appendChild(slider('AI grip', A.grip, 0.85, 1.3, 0.01, (v) => v === 1 ? 'normal' : pct(v), (v) => setAI({ grip: v }),
     'Extra grip only the AI gets: lets them hold their speed through corners.'));
   race.appendChild(h('<p class="muted small" style="margin:6px 0 0">These two are applied in the game by <b>H5TrackStudio.TrackAI.dll</b>, which the build puts in the mod only when you change one of them (H5 Core starts it). Other tracks are not touched.</p>'));
-  b.appendChild(onDirt() ? h('<p class="muted small">Passing and AI grip can\'t be set for the Dirt series.</p>') : race);
+  b.appendChild(onDirt() ? h('<p class="muted small">Passing and AI grip can\'t be set for dirt tracks.</p>') : race);
   if (!St.ai) C.get(`/api/p/${S.pid}/ai`).then((r) => { St.ai = r; if (St.tab === 'ai') drawStep(); }).catch(() => {});
   const m = more('Edit the line by hand');
   m.appendChild(slider('Reach when dragging', S.vp.te.brush.line, 0, 150, 5, (v) => `${v} m`, (v) => { S.vp.te.brush.line = v; }));
@@ -522,8 +522,12 @@ function tabInfo(b) {
     { options: [['', `As imported (${found})`], ['asphalt', 'Asphalt'], ['dirt', 'Dirt']] }));
   g.appendChild(field('Trees and grass', se.trees_3d === 'flat' || se.trees_3d === false ? 'flat' : '', (v) => setSettings({ trees_3d: v }),
     { options: [['', '3D near the track'], ['flat', 'Flat, as in the original']] }));
+  g.appendChild(field('Day or night', se.time_of_day || 'day', async (v) => { await setSettings({ time_of_day: v }); drawStep(); },
+    { options: [['day', 'Day'], ['night', 'Night'], ['both', 'Day and night']] }));
   b.appendChild(g);
-  if (onDirt()) b.appendChild(h('<p class="muted small">A dirt track races in Heat 5\'s Dirt series, with its dirt cars and dirt physics, like Bristol Dirt: at most 24 cars, no pit stops. It is not listed in the Cup and Xfinity series; a track of about Eldora\'s size gets the Trucks as well.</p>'));
+  if (se.time_of_day === 'night') b.appendChild(h('<p class="muted small">Practice and qualifying are in the evening, the race starts at dusk and ends in the dark. The track and what stands beside it are lit like Heat 5\'s own night races, and the track\'s lamps glow.</p>'));
+  if (se.time_of_day === 'both') b.appendChild(h('<p class="muted small">One zip with two tracks in the game: this one by day, and the same name with Night after it, raced under lights.</p>'));
+  if (onDirt()) b.appendChild(h('<p class="muted small">A dirt track races in Heat 5\'s Dirt series (at most 24 cars) and in Cup, Xfinity and Trucks (up to 40), all with the game\'s own dirt physics: the stock cars drive like its Trucks do at Eldora. No pit stops, as on the game\'s own dirt tracks.</p>'));
   const gears = !onDirt();                   // the Dirt series brings its own setups
   if (gears) b.appendChild(h('<h4>Car setups and gearing</h4>'));
   if (gears) b.appendChild(h('<p class="muted small">Cars start from the base track\'s own setups (the same kind of track), and the build gears them for this track: top gear runs out at the end of the longest straight. Leave the box empty for that, or put in your own final-drive multiplier (above 1 = shorter gears, below 1 = taller).</p>'));
@@ -610,7 +614,7 @@ async function runBuild(full = false) {
 function tabBuild(b) {
   const S = C.S, s = S.docs.settings || {};
   panel(b, 'build', 'Build the track', 'Makes an H5 Core mod zip: add it in the Heat 5 Mod Manager (Mods Folder… > Add zip). '
-    + 'The track gets its own place in the game and a race in ' + (onDirt() ? 'the Dirt series' : 'the Cup, Xfinity and Truck careers') + ': no stock track is replaced.');
+    + 'The track gets its own place in the game and a race in ' + (onDirt() ? 'the Dirt, Cup, Xfinity and Truck careers' : 'the Cup, Xfinity and Truck careers') + ': no stock track is replaced.');
   // the one setting
   const P = St.paths;
   const ob = h(`<div class="box"><div class="bh"><b>Finished tracks go to</b></div><div class="muted small" style="word-break:break-all">${esc(P ? P.output_dir : '…')}</div></div>`);

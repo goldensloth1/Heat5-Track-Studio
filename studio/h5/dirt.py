@@ -1,4 +1,5 @@
-"""Dirt tracks: raced in Heat 5's own Dirt series (its dirt late models, dirt tyres and surface), like Bristol Dirt or Eldora.
+"""Dirt tracks: raced in Heat 5's own Dirt series (its dirt late models, dirt tyres and surface), like Bristol Dirt or Eldora, and by
+Cup, Xfinity and the Trucks on the game's own dirt truck (the chassis its Trucks run at Eldora: dirt tyres, springs and gearing).
 
 What makes a track dirt for the game (as its own nine dirt tracks do it, 2026-12-23):
 - the road collider's physic material: a name starting with "DirtTrack" is surface 6, the only thing the tyre code and the dirt
@@ -8,14 +9,18 @@ What makes a track dirt for the game (as its own nine dirt tracks do it, 2026-12
 - the scene's dirt chassis: DirtBanked, DirtFlat or DirtRoad.
 - an AI lap for league 3 (Dirt).
 The bundle under it can stay an asphalt one: the scene's art, collision, line and stalls are all replaced anyway.
-No pit stops, no pace car, at most 24 cars: the game's own rules for the series.
+No pit stops, and the Dirt series runs at most 24 cars: the game's own rules.
+
+Stock cars on dirt (2026-12-25): every dirt table but Eldora's answers for any series (late model setups, which suit the dirt truck on
+that track: raced with 24 - 40 cars on the game's Solebury, Bristol Dirt, Richmond Dirt and Jefferson, as clean as its Trucks at
+Eldora). Eldora's has nothing for Cup and Xfinity, and the race would stop loading: our plugin gives them its Truck data
+(slot.txt dirt_track = 1). The drivers' own dirt ratings are in the game for all three series.
 """
 import math
 
 import numpy as np
 
-FIELD = 24
-TRUCK_FIELD = 32          # a dirt track with a Truck race: the game cuts the Dirt league to 24 by itself
+FIELD = 40                # Cup, Xfinity and Trucks; the game cuts the Dirt league to 24 by itself
 LEAGUE = 3
 MATERIAL = "DirtTrackPhysicMaterial"
 
@@ -24,7 +29,7 @@ TABLES = {"RedRidge": ("DirtBanked", 14.362, 576.0, 50.2), "CharlotteDirt": ("Di
           "Eldora": ("DirtFlat", 15.902, 682.0, 52.9), "BristolDirt": ("DirtBanked", 16.764, 810.0, 56.9),
           "Solebury": ("DirtBanked", 18.371, 847.0, 56.0), "RichmondDirt": ("DirtFlat", 21.466, 1161.0, 61.8),
           "Jefferson": ("DirtRoad", 70.065, 3260.0, 69.1)}
-TRUCK = ("Eldora", "EldoraTruck", 20.026 / 15.902)        # the one table with trucks: its chassis, a truck's lap against a late model's
+TRUCK = ("Eldora", "EldoraTruck", 20.026 / 15.902)        # the table with trucks: their chassis, a truck's lap against a late model's
 
 # pace.oval_lap's numbers for a dirt late model, fitted to the Dirt laps of Heat 5's six different dirt ovals (each one left out in
 # turn: lap time off by 2.6 % on average, 5.1 % at worst; its dirt road course, not fitted, within 1 %). `bank` = how much of the
@@ -70,9 +75,9 @@ def table(kind, lap_s, bank=None):
 
 
 def plan(d, lap_s, bank=None):
-    """-> what the scene and slot.txt need: table, chassis, trucks (the table has them), that track's lap in s and m"""
+    """-> what the scene and slot.txt need: table, chassis, that track's lap in s and m"""
     t = table((d.get("info") or {}).get("kind"), lap_s, bank)
-    return dict(table=t, chassis=TABLES[t][0], truck=t == TRUCK[0], lap_s=TABLES[t][1], lap_m=TABLES[t][2])
+    return dict(table=t, chassis=TABLES[t][0], lap_s=TABLES[t][1], lap_m=TABLES[t][2])
 
 
 def event(short, length_mi):

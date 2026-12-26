@@ -18,6 +18,8 @@ EXTS = (".zip", ".7z", ".rar", ".tar", ".tgz", ".tar.gz", ".tar.xz", ".tar.bz2")
 MAX_FILES = 200_000
 MAX_BYTES = 40 * 1024 ** 3            # 40 GB unpacked
 BSDTAR = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "tar.exe")
+SEVENZIP = [os.path.join(os.environ.get(v) or d, "7-Zip", "7z.exe") for v, d in (("ProgramW6432", r"C:\Program Files"),
+                                                                                    ("ProgramFiles(x86)", r"C:\Program Files (x86)"))]
 _DEV = re.compile(r"^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$", re.I)
 
 
@@ -91,7 +93,9 @@ def _bsdtar(path, dest, log):
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     r = subprocess.run([BSDTAR, "-tf", path], capture_output=True, creationflags=flags)
     if r.returncode != 0:
-        raise ArchiveError("could not read the archive: " + r.stderr.decode("utf-8", "replace").strip()[:300])
+        if _sevenzip(path, dest, log, flags):
+            return
+        raise ArchiveError(_why(r.stderr) or "could not read the archive: " + r.stderr.decode("utf-8", "replace").strip()[:300])
     names = [x for x in r.stdout.decode("utf-8", "replace").splitlines() if x.strip()]
     if len(names) > MAX_FILES:
         raise ArchiveError(f"{len(names)} files in the archive: too many")
@@ -102,8 +106,53 @@ def _bsdtar(path, dest, log):
     # -P is NOT given: bsdtar refuses absolute paths and '..' itself as well; links are checked after unpacking
     r = subprocess.run([BSDTAR, "-xf", path, "-C", dest], capture_output=True, creationflags=flags)
     if r.returncode != 0:
-        raise ArchiveError("could not unpack the archive: " + r.stderr.decode("utf-8", "replace").strip()[:300])
+        if _sevenzip(path, dest, log, flags):
+            return
+        raise ArchiveError(_why(r.stderr) or "could not unpack the archive: " + r.stderr.decode("utf-8", "replace").strip()[:300])
     _files_marked_as_folders(path, dest, names, log, flags)
+
+
+def _why(err):
+    """Windows' tar can't read every kind of .rar: what to do about it, in plain words"""
+    if b"support unavailable" in err or b"nsupported" in err:
+        return ("Windows can't open this kind of archive. Install 7-Zip (7-zip.org) and try again, or unpack it yourself and choose the "
+                "folder")
+    return None
+
+
+def _sevenzip(path, dest, log, flags=0):
+    """An archive Windows' tar can't read (solid .rar files, the older kind) through an installed 7-Zip, after the same checks of its
+    listing. Only from its own place in Program Files, never from the PATH or the download's folder. -> False without 7-Zip"""
+    exe = next((x for x in SEVENZIP if os.path.isfile(x)), None)
+    if not exe:
+        return False
+    # -p with nothing: an archive with a password fails instead of asking for one
+    r = subprocess.run([exe, "l", "-ba", "-slt", "-sccUTF-8", "-p", "--", path], capture_output=True, stdin=subprocess.DEVNULL, creationflags=flags)
+    if r.returncode != 0:
+        return False
+    n = total = 0
+    for block in re.split(r"\r?\n\r?\n", r.stdout.decode("utf-8", "replace")):
+        f = dict(x.split(" = ", 1) for x in block.splitlines() if " = " in x)
+        name = f.get("Path")
+        if name is None:
+            continue
+        n += 1
+        total += int(f["Size"]) if f.get("Size", "").isdigit() else 0
+        if _bad_name(name):
+            raise ArchiveError(f"unsafe name in the archive: {name!r}")
+        if f.get("Symbolic Link") or f.get("Hard Link"):
+            raise ArchiveError(f"the archive holds a link ({name}): not unpacked")
+        if f.get("Encrypted") == "+":
+            raise ArchiveError("the archive has a password: unpack it yourself and choose the folder")
+    if not n:
+        return False
+    if n > MAX_FILES or total > MAX_BYTES:
+        raise ArchiveError("the archive unpacks to too much data")
+    log(f"  {n} entries (read with 7-Zip: Windows can't open this kind of archive)")
+    r = subprocess.run([exe, "x", "-y", "-aoa", "-p", "-bd", "-o" + dest, "--", path], capture_output=True, stdin=subprocess.DEVNULL, creationflags=flags)
+    if r.returncode != 0:
+        raise ArchiveError("could not unpack the archive: " + (r.stderr or r.stdout).decode("utf-8", "replace").strip()[-300:])
+    return True
 
 
 def _files_marked_as_folders(path, dest, names, log, flags=0):

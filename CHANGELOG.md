@@ -1,5 +1,63 @@
 # Changelog
 
+## 1.0.14
+
+Night races, all four series on dirt, tracks with a bridge, and fans on Assetto Corsa tracks, plus fixes from trying well over a hundred NR2003
+downloads. Build a track again to get them; import it again where a line says so. Checked in built tracks and offline races, not yet in the
+game: the night light, racing on dirt and the bridges still have to be seen there.
+
+- **New: Day or night** (Track details step). *Night* races the track under lights: practice and qualifying in the evening, the race from dusk into
+  the dark, with the same hours, skies and floodlights Heat 5's own night races use. It works on every base track, road courses too. The track's
+  lamps glow. *Day and night* puts both in one zip: two tracks in the game, the second with Night after its name.
+- **New: Cup, Xfinity and Trucks on dirt.** A dirt track used to race in the Dirt series alone. Now it is in all four series, with the game's own dirt
+  physics: up to 40 cars, 24 in the Dirt series. There are no pit stops on dirt, as on the game's own dirt tracks.
+- **New: tracks with a bridge.** Where a lap crosses over itself (Suzuka, Oran Park), both roads now work. Before, the bridge had a gap beside the
+  racing line, or cars were thrown up onto it from the road below.
+- **New: fans in the seats on Assetto Corsa tracks.** AC keeps most of its spectators outside the track model and scatters them over the stands itself, so
+  ported tracks had empty stands. They come over now, sitting and standing where AC puts them, with AC's own pictures (Assetto Corsa has to be
+  installed for those). Import the track again to get them.
+- Fixed: NR2003 grandstands, bridges and boards missing because the reader refused their files: EuroSpeedway's main grandstand, the bridge at Nelson
+  Ledges, stands at Mallala and Le Mans 2006. Import the track again.
+- Fixed: empty stands on NR2003 tracks that list a crowd for practice and qualifying only (The Bend, Monza).
+- Fixed: a painted sky on the horizon pictures of NR2003 tracks stood in front of Heat 5's own, also at night. It is cut away along the skyline.
+- Fixed: 3D trees made from pointed firs came out round.
+- Fixed: luxury suites over the grandstands missing on some NR2003 tracks. They are called skybox there and were taken for a sky.
+- Fixed: dirt with a near black texture (Bristol's night dirt) looked like scales once it was made light enough for Heat 5.
+- Fixed: signs near a wall that showed half and mirrored from behind. They are whole now and read the right way round.
+- Fixed: rows of trees on NR2003 tracks hanging in the air where their lower half only showed from behind (Rouen).
+- Fixed: lane lines painted into a road picture came back as small white dashes all over the road.
+- The checks tell you when a track has lights of its own.
+- Fixed: the pace car stood on the track of some short ovals with a short pit road, and the field piled up on it.
+- Fixed: a hole in the road where a banked corner is made of wide pieces. The studio took one for a bridge.
+- Fixed: walls missing all over an NR2003 track because of one broken object far away in the download.
+- Fixed: cars rubbing along an NR2003 wall could be stopped dead by the end of a wall piece hidden inside it.
+- Fixed: thin blades of grass standing out into the road like walls beside wide slopes.
+- Fixed: cars clipping the end of a pit wall in a tight pit entry, stopping there one by one with the field queued behind them.
+- NR2003 buildings with plain colours instead of pictures keep their colours. They were all the same grey.
+- Houses and sheds near the track are solid.
+- Fixed: some early NR2003 tracks (Rouen) didn't import.
+- Fixed: a build error on tiny ovals whose pit lane is longer than a lap.
+- Fixed: very detailed tracks could run out of memory while their walls were checked.
+- The build warns when most of the way into the pits can't be used because it runs close to another corner.
+- A download that is only an installer (.exe) now says so when you open it.
+- NR2003 downloads that bring a "shared" folder get its pictures and objects.
+- NR2003 tracks whose horizon pictures aren't in the download get their own grass far out instead of plain grey.
+- Dirt ovals: the AI's line keeps clear of the inside wall and the ends of the pit wall.
+- An NR2003 download without its AI line files now says so.
+- Fixed: on some tracks the whole field drove beside the pit lane, scraped along a wall and missed its stalls. One stall nearer to the
+  lane than the others was enough to cause it.
+- Fixed: .rar downloads Windows can't open. The studio uses 7-Zip for them if you have it, and tells you if you need it.
+- Assetto Corsa tracks with neither an AI line nor start places get a lap worked out from the road. One without a pit road still needs it drawn.
+- Fixed: cars scraped along the wall in narrow pit entries and the field queued behind them.
+- Fixed: a pit lane drawn through a wall now goes round it along the road, and tight pit bends are taken wider.
+- Fixed: the start of a pit lane could be left out where another part of the track runs close by, so cars drove into the pit wall.
+- Concrete barriers with open slots and posts above them are closed with a smooth face, so cars have nothing to catch on.
+- The build warns about a hairpin too tight for a full field of Heat 5 cars.
+- Fixed: hay bales you could drive through.
+- Fixed: gaps in the ground beside a bank where a car could fall through.
+- Fixed: a plain light ground around NR2003 tracks whose grass picture has an unusual name.
+- Crowds and trees whose picture is missing from an NR2003 download are left out instead of standing there as grey boards.
+
 ## 1.0.13
 
 A build error on pit roads with open tarmac, and invisible tree walls. Build a track again to get the fixes. Checked in a built track and an

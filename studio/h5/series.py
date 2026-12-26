@@ -88,7 +88,7 @@ def wanted(d):
     """-> set of extras this project goes into beyond the Cup / Xfinity / Truck stores: 'latemodel', 'dirt'."""
     mode = mode_of(d)
     info = d.get("info") or {}
-    if DIRT.is_dirt(d):                       # the asphalt series have no data for a dirt track
+    if DIRT.is_dirt(d):                       # Cup, Xfinity and Trucks come with it (ui.py); the Late Model mod is asphalt
         return {"dirt"}
     if mode == "every":
         return {"latemodel", "dirt"}
@@ -130,7 +130,7 @@ def write_series_txt(ui_dir, d, track_id, length_mi):
     ex = wanted(d)
     lines = ["# Series entries for this track (NASCAR Heat 5 Track Studio). H5 Track Loader ignores this file; the studio's",
              "# 'Add to my series mods' writes these lines into the installed mods' own files (tagged, removable).",
-             f"mode = {mode_of(d)}", "stores = Dirt" if DIRT.is_dirt(d) else
+             f"mode = {mode_of(d)}", "stores = Dirt, Cup, Xfinity17, Truck17" if DIRT.is_dirt(d) else
              "stores = Cup, Xfinity17, Truck17" + (", Dirt (needs dirt_series = 1)" if "dirt" in ex else "")]
     for f, ls in entries(d, track_id, length_mi).items():
         for l in ls:
@@ -234,7 +234,7 @@ def summary(d, gd=None):
     """One line for the README / installer: which series get the track."""
     ex = wanted(d)
     if DIRT.is_dirt(d):
-        return "the Dirt series' track list (Heat 5's own dirt cars and dirt physics)"
+        return "the Dirt, Cup, Xfinity and Truck track lists (Heat 5's own dirt cars, and its dirt truck physics for the other three)"
     try:
         mods = [x["label"] for x in detect(gd) if not x.get("stock") and x["store"] in ("Cup", "Xfinity", "Truck")]
     except Exception:

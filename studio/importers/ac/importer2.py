@@ -24,6 +24,7 @@ from ...core import tsm
 from ...legacy import ac_importer_v1 as V1
 from ...legacy import project_v1 as P1
 from .. import convert_v1
+from . import crowd
 from . import kn5 as KN5
 
 SLOT = {"txDiffuse": "diffuse", "txNormal": "normal", "txDetail": "detail", "txMask": "mask", "txMaps": "maps"}
@@ -154,6 +155,16 @@ def line_from_road(d, scene, collision, refs, log):
             break
         except roadline.NoLap as e:
             why = e
+    if P is None and not d.get("grid") and pv - pit:
+        # a drift track without start places: its pit boxes are beside the road (Hunter Park), so the lap starts on the road next to them
+        road = np.concatenate(pick(pv - pit))
+        st = roadline.beside(road, grid[0]["p"], (np.sin(yaw), np.cos(yaw)))
+        for w_ in ([wl, None] if wl is not None else [None]) if st else []:
+            try:
+                P = roadline.lap(road, *st, length=float(d["info"].get("length_mi") or 0) * 1609.34 or None, walls=w_)
+                break
+            except roadline.NoLap as e:
+                why = e
     if P is None:
         return log(f"no AI line, and none could be worked out from the road: {why}")
     d["line"]["points"] = np.round(P, 3).tolist()
@@ -317,6 +328,11 @@ def import_ac(store, folder, layout=None, log=print):
             files.append((e["path"], {"section": "CSP MODEL_REPLACEMENT"}))
     tex_by_name = {}
     group_of = {}
+    # AC's spectators stand on hidden meshes that data/camera_facing.ini names (crowd.py)
+    crowd_ini = os.path.join(folder, layout, "data", "camera_facing.ini") if layout else os.path.join(folder, "data", "camera_facing.ini")
+    if not os.path.isfile(crowd_ini):
+        crowd_ini = os.path.join(folder, "data", "camera_facing.ini")
+    stands = {e["surface"].lower(): [] for e in crowd.read_ini(crowd_ini)}
 
     def physics_of(nm, file, renderable):   # the v1 rule, verbatim
         m = SURFACE_NAME.match(nm)
@@ -450,6 +466,8 @@ def import_ac(store, folder, layout=None, log=print):
             if len(n["idx"]) < 3 or V1.MARKER.match(nm):
                 return
             v = n["verts"]
+            if nm.lower() in stands:
+                stands[nm.lower()].append((np.c_[v["pos"].astype(np.float64), np.ones(len(v))] @ world_rm)[:, :3][n["idx"].reshape(-1, 3).astype(np.int64)])
             tan = np.c_[v["tan"].astype(np.float32), np.ones(len(v), np.float32)]
             mesh = tsm.Mesh(v["pos"].astype(np.float32), n["idx"].astype(np.uint32), nrm=v["nrm"].astype(np.float32),
                             uv0=v["uv"].astype(np.float32), tan=tan)
@@ -597,11 +615,13 @@ def import_ac(store, folder, layout=None, log=print):
         cfg_dir = os.path.dirname(rep["csp"]["config"])
         rep["csp_trees"] = csptrees.add(B, store, folder, d["line"].get("points") or [], rep["csp"].pop("trees"),
                                         [cfg_dir, os.path.join(folder, "extension"), folder], log=log)
+    if stands:
+        rep["crowd"] = crowd.add(B, store, crowd_ini, stands, d["line"].get("points") or [], crowd.ac_root(folder, ac_dir), folder, log=log)
     unnamed_road(B.scene, loose, collision, d["line"].get("points") or [], log)
     loose_share = line_is_on(B.scene, collision, d["line"].get("points") or [], skeys, log)
     if loose_share > 0.25:
         d["info"]["surface"] = "dirt"
-        log(f"dirt track: {loose_share * 100:.0f}% of the racing line runs on loose ground. It races in Heat 5's Dirt series (Track details > "
+        log(f"dirt track: {loose_share * 100:.0f}% of the racing line runs on loose ground. It races with Heat 5's dirt physics (Track details > "
             "Racing surface)")
     # finish_common needs the drivable collision triangles (banking) in world space: same rule as v1 (render-independent)
     d["objects"] = [{"physics": B.scene["nodes"][nid]["collision"], "mesh": nid} for nid in collision]

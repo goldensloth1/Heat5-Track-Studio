@@ -13,7 +13,7 @@ import re
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from . import dirt as DIRT, donors as DN, series as SER
+from . import dirt as DIRT, donors as DN, night as NIGHT, series as SER
 
 LEAGUE = {"Cup": "Cup", "OReilly": "Xfinity17", "Truck": "Truck17", "Dirt": "Dirt"}    # race id prefixes (Dirt: Dirt_<track>-Race1)
 SRC_NAME = {"nr2003": "an NR2003", "ac": "an Assetto Corsa", "n21": "a NASCAR 21: Ignition"}
@@ -145,10 +145,12 @@ def build(pr, did, gp, out_dir, version, log=print):
     src = pr.d.get("source") or {}
     mode = SER.mode_of(pr.d)
     extra = SER.wanted(pr.d)
-    # a dirt track joins only the series its donor races in: listing asphalt tracks too would send Cup cars to it on dirt tables, and the
-    # game's menus would file it as an asphalt track (the loader copies the first donor that fits)
+    # a dirt track's race is copied from the dirt track its tables come from, the Trucks' from Eldora, Cup's and Xfinity's from the asphalt
+    # base (they have no dirt race to copy). The loader files the track after whichever comes first: the plugin says it is dirt
     dirt = gp.get("dirt")
-    donors = [dirt["table"]] if dirt else DN.slot_donors(did, every=mode == "every")
+    donors = DN.slot_donors(did, every=mode == "every" or bool(dirt))
+    if dirt:
+        donors = [dirt["table"]] + [x for x in [DIRT.TRUCK[0]] + donors if x != dirt["table"]]
     lines = [f"# Add-on track (H5 Core mod), made with Heat 5 Track Studio from {SRC_NAME.get(src.get('kind'), 'a')} track",
              f"# ({os.path.basename(str(src.get('path') or '').rstrip('/' + chr(92)))}). Built inside Heat 5's {fx['display']} bundle (scene and physics / AI tables from it); no game file is changed.",
              f"id = {tid}", f"bundle = {bundle}", f"scene = {fx['scene']}", "donor = " + ", ".join(donors),
@@ -158,16 +160,21 @@ def build(pr, did, gp, out_dir, version, log=print):
              "made_with = Heat 5 Track Studio"]
     if (pr.d.get("settings") or {}).get("h5_multilevel"):
         lines.append("multilevel = 1")
+    try:
+        lv = json.load(open(os.path.join(out_dir, "collision.json"))).get("levels")
+    except (OSError, ValueError):
+        lv = None
+    if lv:
+        lines += ["# where the lap crosses over itself (x, z, radius): the TrackAI plugin answers with the road the car is on",
+                  "two_level = " + "; ".join(f"{x:g} {z:g} {r:g}" for x, z, r in lv)]
     # every store the loader can add it to: Cup / Xfinity / Truck always (their series mods ride on them), Dirt with dirt_data
-    lines.append("series = Dirt" + (", Truck17" if dirt["truck"] else "") if dirt else "series = " + mode + " (Cup, Xfinity17, Truck17" + (", Dirt" if "dirt" in extra else "") + ("; Late Model list" if "latemodel" in extra else "") + ")")
+    lines.append("series = Dirt, Cup, Xfinity17, Truck17" if dirt else "series = " + mode + " (Cup, Xfinity17, Truck17" + (", Dirt" if "dirt" in extra else "") + ("; Late Model list" if "latemodel" in extra else "") + ")")
     if "dirt" in extra:
         lines.append(f"dirt_data = {dirt['table'] if dirt else SER.dirt_data(length_mi)}")
     for key, lg in LEAGUE.items():
         if key == "Dirt" and "dirt" not in extra:
             continue
-        if dirt and key not in (("Dirt", "Truck") if dirt["truck"] else ("Dirt",)):
-            continue
-        ev = evs.get("Dirt" if dirt else key)            # the Trucks run the Dirt race's length: the page shows that one
+        ev = evs.get("Dirt" if dirt else key)            # every series runs the Dirt race's length: the page shows that one
         if not ev or not ev.get("name") or not ev.get("laps"):
             ev = DIRT.event(name, length_mi) if dirt else default_event(key, name, info.get("kind") or "road", length_mi)
         laps, st = stages_of(ev)
@@ -185,10 +192,14 @@ def build(pr, did, gp, out_dir, version, log=print):
                   "# difficulty) is measured against, come from the base's data and are per lap",
                   "# (H5 Core has no setting for these: applied by H5TrackLoader\\plugins\\H5TrackStudio.TrackAI.dll, for this track only)",
                   f"laps.scale = {ck['base_lap_m'] / gp['lap_m']:.4f}", f"laptime.scale = {ck['cup_lap'] / ck['base_cup_lap']:.4f}"]
+    if dirt:
+        lines += ["# dirt for Cup, Xfinity and the Trucks as well (H5 Core has no setting for it: the same plugin, for this track only)", "dirt_track = 1"]
+        if dirt["table"] != DIRT.TRUCK[0]:                     # the lap time the speed rating goes by is a late model's in this table
+            lines.append(f"laptime.stock = {DIRT.TRUCK[2]:.4f}")
     from . import aitune
     ai = aitune.slot_lines(pr.d, did)
     if dirt and ai:                                                  # made for the asphalt base's own values
-        log("  Passing / AI grip (AI step) are not used in the Dirt series")
+        log("  Passing / AI grip (AI step) are not used on dirt tracks")
         ai = []
     if ai:
         lines.append("# AI step (passing / AI grip): Heat 5's per-track AI values for this track's races, applied by H5TrackLoader\\plugins\\H5TrackStudio.TrackAI.dll (H5 Core has no setting for them)")
@@ -198,13 +209,12 @@ def build(pr, did, gp, out_dir, version, log=print):
         lines.append("# the lanes the AI uses on pit road (the base's own numbers are made for the base's pit road); applied by the same plugin")
         lines += [f"ai.{k} = {v}" for k, v in pl]
         log("  pit road: two lanes beside the stalls for the AI" + (", and it looks for pit road on the side this track has it" if len(pl) > len(aitune.PIT_LANES) else ""))
-    lines += ["# practice, qualifying, stage 1, 2, 3", "hours = 12 13 14 14.5 15", "skies = 0 1 0 0 1",
-              f"diag_root = {fx['root']}", "diag_prefix = TS_"]
+    lines += [f"diag_root = {fx['root']}", "diag_prefix = TS_"] + NIGHT.slot_lines(NIGHT.mode(pr.d) == "night")
     open(os.path.join(out, "slot.txt"), "w", encoding="utf-8").write("\n".join(lines) + "\n")
     SER.write_series_txt(out, pr.d, tid, length_mi)
     log(f"  slot.txt: id {tid}, bundle {bundle}, scene {fx['scene']}, donors {', '.join(donors)}; series {mode}"
         f"{' + ' + ', '.join(sorted(extra)) if extra else ''}{'; ' + ', '.join(f'ai.{k} {v}' for k, v in ai) if ai else ''}")
-    return dict(id=tid, bundle=bundle, ui=out)
+    return dict(id=tid, bundle=bundle, ui=out, length_mi=length_mi)
 
 
 def gear_lines(did, scale):

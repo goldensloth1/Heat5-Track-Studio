@@ -15,6 +15,11 @@
 // 2.5.0: gearing and field size are H5 Core settings now (rear_end.<series>, max_cars in slot.txt), so most tracks ship no dll. What is
 // hooked depends on the lines the installed tracks' slot.txt files have: none of them = no hook at all. setup.gear_scale and field_max
 // are still read for tracks built with 1.0.1 - 1.0.5.
+// 2.6.0 (2026-12-24): "night_lights = 1" (a night race): TimeOfDayToggle.do_awake prefix. The scene's night objects are replaced by
+// five directional lights like those of Heat 5's own night tracks (which light layer 27), and materials named "...~lamp" glow at night.
+// 2.8.0 (2026-12-25): "two_level = x z r; ...": both roads work where a lap crosses over itself (figure eights, bridges).
+// 2.7.0 (2026-12-25): "dirt_track = 1": Cup, Xfinity and the Trucks race there too. The game has no Eldora data for Cup and Xfinity (null, the
+// race never loads): they get its Truck data. And the track is filed as dirt whatever race H5 Core copied it from (type, driver ratings).
 // Nothing here touches a Unity object at start (Heat 5 quits when a mod does that at Doorstop time).
 // (From the first studio's H5 Track AI add-on 1.0.0; the values set are absolute, so running both changes nothing twice.)
 using System;
@@ -25,11 +30,19 @@ using System.Reflection;
 using D2DConvertedDataWarehouse;
 using HarmonyLib;
 using MGI;
+using MGI.EventData;
+using MGI.GameState;
+using MGI.TrackData;
+using MGI.Types;
+using MGIGeom;
 using NHostData;
+using PhysType;
+using UnityEngine;
+using Physics = D2DConvertedDataWarehouse.Physics;
 
 // H5 Core: when two mods bring different copies of a loader dll, the newest version wins (raise it with every change)
-[assembly: AssemblyVersion("2.5.0.0")]
-[assembly: AssemblyFileVersion("2.5.0.0")]
+[assembly: AssemblyVersion("2.8.0.0")]
+[assembly: AssemblyFileVersion("2.8.0.0")]
 
 namespace H5TrackStudio.TrackAI
 {
@@ -83,9 +96,9 @@ namespace H5TrackStudio.TrackAI
                 if (game == null)
                     game = Path.GetDirectoryName(Path.GetDirectoryName(dir));
                 s_tracks = Path.Combine(game, Path.Combine("NASCARHeat5_Data", Path.Combine("StreamingAssets", Path.Combine("PC", Path.Combine("AssetBundles", "Tracks")))));
-                Log("H5 Track Studio AI 2.5.0 starting, tracks folder " + s_tracks);
-                bool ai_ = Any("ai."), laps_ = Any("laps.scale") || Any("laptime.scale"), field_ = Any("field_max"), gear_ = Any("setup.gear_scale");
-                if (!ai_ && !laps_ && !field_ && !gear_)
+                Log("H5 Track Studio AI 2.8.0 starting, tracks folder " + s_tracks);
+                bool ai_ = Any("ai."), laps_ = Any("laps.scale") || Any("laptime."), field_ = Any("field_max"), gear_ = Any("setup.gear_scale"), night_ = Any("night_lights"), dirt_ = Any("dirt_track"), two_ = Any("two_level");
+                if (!ai_ && !laps_ && !field_ && !gear_ && !night_ && !dirt_ && !two_)
                 {
                     Log("no installed track needs this plugin - nothing hooked");
                     return;
@@ -93,6 +106,12 @@ namespace H5TrackStudio.TrackAI
                 Type pm = Type.GetType("MGIProviderManager, Assembly-CSharp");
                 MethodInfo m = pm != null ? pm.GetMethod("adjust_ai_settings", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public) : null;
                 Harmony h = new Harmony("h5trackstudio.trackai");
+                if (night_)
+                    HookNight(h);
+                if (dirt_)
+                    HookDirt(h);
+                if (two_)
+                    HookLevels(h);
                 if (ai_ && m != null && m.ReturnType == typeof(void))
                 {
                     h.Patch(m, null, new HarmonyMethod(typeof(Main).GetMethod("After", BindingFlags.Static | BindingFlags.NonPublic)));
@@ -143,6 +162,335 @@ namespace H5TrackStudio.TrackAI
             }
         }
 
+        // Where a lap crosses over itself (slot.txt two_level = x z r; x z r). Heat 5 finds the ground with a ray from y = 100: always the
+        // upper road. Inside these circles the ray starts just above the car that asks instead, so both roads work. The car: the one
+        // nearest to the point asked for; with two of them over each other, the one at the height of this wheel's last answer (kept in
+        // the query's cookie). When a race loads, the game samples the heights row by row along the centre line, with no car there, and
+        // drives the AI cars far from the player on that table: such a sample follows the height of the one before it (within 30 m).
+        // Everywhere else, and on every other track, the game's own answer stays.
+        static readonly List<Vector3> s_zones = new List<Vector3>();
+        static readonly List<Vector3> s_cars = new List<Vector3>(64);
+        static int s_carsFrame = -1, s_groundMask, s_levelErrors;
+        static FieldInfo s_rco;
+        static bool s_row;
+        static Vector3 s_rowAt;
+
+
+        static void HookLevels(Harmony h)
+        {
+            MethodInfo q = typeof(MGITerrainProvider).GetMethod("perform_query", BindingFlags.Instance | BindingFlags.NonPublic);
+            ConstructorInfo c = typeof(MGITerrainProvider).GetConstructor(Type.EmptyTypes);
+            s_rco = typeof(MGIPhysXProvider).GetField("m_rco", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+            if (q == null || c == null || s_rco == null)
+            {
+                Log("ground query not found - at a bridge every car gets the upper road");
+                return;
+            }
+            h.Patch(c, null, new HarmonyMethod(typeof(Main).GetMethod("AfterTerrain", BindingFlags.Static | BindingFlags.NonPublic)));
+            h.Patch(q, new HarmonyMethod(typeof(Main).GetMethod("BeforeGround", BindingFlags.Static | BindingFlags.NonPublic)), null);
+            Log("hooked MGITerrainProvider (a road over a road)");
+        }
+
+        static void AfterTerrain()
+        {
+            s_zones.Clear();
+            s_carsFrame = -1;
+            s_row = false;
+            try
+            {
+                s_groundMask = 1 << LayerMask.NameToLayer("Terrain");
+                string id = CurrentTrack(), v = SlotValue(id, "two_level");
+                if (v == null)
+                    return;
+                foreach (string part in v.Split(';'))
+                {
+                    string[] n = part.Trim().Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                    float x, z, r;
+                    if (n.Length == 3 && float.TryParse(n[0], NumberStyles.Float, CultureInfo.InvariantCulture, out x)
+                        && float.TryParse(n[1], NumberStyles.Float, CultureInfo.InvariantCulture, out z)
+                        && float.TryParse(n[2], NumberStyles.Float, CultureInfo.InvariantCulture, out r))
+                        s_zones.Add(new Vector3(x, r, z));
+                }
+                Log(id + ": two roads over each other, " + s_zones.Count + " places");
+            }
+            catch (Exception e) { Log("two_level error: " + e.Message); }
+        }
+
+        static void ReadCars()
+        {
+            int f = Time.frameCount;
+            if (f == s_carsFrame)
+                return;
+            s_carsFrame = f;
+            s_cars.Clear();
+            MGIPhysXProvider p = MGIPhysXProvider.GetGlobal();
+            System.Collections.IList l = p == null ? null : s_rco.GetValue(p) as System.Collections.IList;
+            for (int i = 0; l != null && i < l.Count; i++)
+            {
+                LCarPacket cp = p.GetCarPacket(i);
+                if (cp != null)
+                    s_cars.Add(new Vector3(cp.model_f.pos.x, cp.model_f.pos.y, cp.model_f.pos.z));
+            }
+        }
+
+        static bool BeforeGround(MGITerrainProvider __instance, ref TerrainHeightResult result, TerrainHeightQuery query, ref bool __result)
+        {
+            if (s_zones.Count == 0)
+                return true;
+            try
+            {
+                bool inside = false, near = false;
+                for (int i = 0; i < s_zones.Count && !inside; i++)
+                {
+                    float a = s_zones[i].x - query.x, b = s_zones[i].z - query.z, d = Mathf.Sqrt(a * a + b * b);
+                    inside = d < s_zones[i].y;
+                    near = near || d < s_zones[i].y + 40f;
+                }
+                if (!inside && !near)
+                    return true;
+                ReadCars();
+                bool known = query.cur_cookie > 0;
+                float last = query.cur_cookie / 256f - 1000f, best = float.MaxValue, top = 100f;
+                for (int i = 0; i < s_cars.Count; i++)
+                {
+                    float a = s_cars[i].x - query.x, b = s_cars[i].z - query.z, d = a * a + b * b;
+                    if (d > 12.25f)
+                        continue;
+                    float s = known ? Mathf.Abs(s_cars[i].y - last) : d;
+                    if (s < best) { best = s; top = s_cars[i].y + 1.5f; }
+                }
+                bool alone = best == float.MaxValue && !known;
+                if (best == float.MaxValue && known)
+                    top = last + 1.5f;
+                else if (alone && s_row && (s_rowAt.x - query.x) * (s_rowAt.x - query.x) + (s_rowAt.z - query.z) * (s_rowAt.z - query.z) < 900f)
+                    top = s_rowAt.y + 2.5f;
+                if (!inside)
+                    top = 100f;
+                RaycastHit hit;
+                bool found = UnityEngine.Physics.Raycast(new Ray(new Vector3(query.x, top, query.z), Vector3.down), out hit, 200f, s_groundMask);
+                if (top < 100f && (!found || (alone && hit.point.y < top - 6.5f)))
+                {
+                    // no ground at this level here (beside the road under a bridge): level on, never the deck above
+                    float flat = top - (alone ? 2.5f : 2f);
+                    if (alone)
+                        s_rowAt = new Vector3(query.x, flat, query.z);
+                    result = default(TerrainHeightResult);
+                    result.new_cookie = Mathf.RoundToInt((flat + 1000f) * 256f);
+                    result.height = flat;
+                    result.normal = new Point3D(Vector3.up);
+                    __result = true;
+                    return false;
+                }
+                if (!found)
+                {
+                    __result = false;
+                    return false;
+                }
+                result = default(TerrainHeightResult);
+                if (alone)
+                {
+                    s_row = true;
+                    s_rowAt = new Vector3(query.x, hit.point.y, query.z);
+                }
+                result.new_cookie = inside ? Mathf.RoundToInt((hit.point.y + 1000f) * 256f) : -1;
+                result.height = hit.point.y;
+                result.normal = new Point3D(hit.normal);
+                MeshCollider mc = (query.flags & 4) != 0 ? hit.collider as MeshCollider : null;
+                if (mc != null)
+                    {
+                    int st = (int)__instance.GetSurfaceTypeForCollider(mc);
+                    result.surface_type = st == (int)PhysType.SurfaceType.ST_INVALID ? 0 : st;
+                }
+                __result = true;
+                return false;
+            }
+            catch (Exception e)
+            {
+                if (s_levelErrors++ < 5)
+                    Log("two_level error: " + e.Message);
+                return true;
+            }
+        }
+
+        // dirt tracks of ours: id -> the game's dirt track its tables come from
+        static readonly Dictionary<string, string> s_dirt = new Dictionary<string, string>();
+
+        static void HookDirt(Harmony h)
+        {
+            try
+            {
+                foreach (string d in Directory.GetDirectories(s_tracks, "*_ui"))
+                {
+                    string dir = Path.GetFileName(d), key = dir.Substring(0, dir.Length - 3);
+                    string id = SlotValue(key, "id"), table = SlotValue(key, "dirt_data");
+                    if (id != null && table != null && SlotValue(key, "dirt_track") == "1")
+                        s_dirt[id] = table;
+                }
+                BindingFlags st = BindingFlags.Static | BindingFlags.NonPublic;
+                MethodInfo f = typeof(Finder).GetMethod("GetTrackData", BindingFlags.Static | BindingFlags.Public);
+                if (f != null)
+                    h.Patch(f, null, new HarmonyMethod(typeof(Main).GetMethod("AfterFinder", st)));
+                int n = 0;
+                foreach (MethodInfo m in typeof(TrackInfo).GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+                {
+                    int dot = m.Name.LastIndexOf(".get_", StringComparison.Ordinal);
+                    MethodInfo after = dot < 0 ? null : typeof(Main).GetMethod("After_" + m.Name.Substring(dot + 5), st);
+                    if (after == null)
+                        continue;
+                    h.Patch(m, null, new HarmonyMethod(after));
+                    n++;
+                }
+                Log("dirt tracks " + s_dirt.Count + ": hooked Finder.GetTrackData " + (f != null ? "yes" : "NOT FOUND") + ", track type " + n + " of 5");
+            }
+            catch (Exception e) { Log("dirt hooks error: " + e.Message); }
+        }
+
+        // Eldora's data as its Trucks have it, for Cup and Xfinity
+        class TruckData : ID2DConvertedTrackData
+        {
+            readonly ID2DConvertedTrackData t;
+            public TruckData(ID2DConvertedTrackData o) { t = o; }
+            static LeagueType L(LeagueType lt) { return lt == LeagueType.DIRT ? lt : LeagueType.TRUCK; }
+            public void TweakAI(AI o, LeagueType lt) { t.TweakAI(o, L(lt)); }
+            public void TweakPhysics(Physics o, LeagueType lt) { t.TweakPhysics(o, L(lt)); }
+            public SkillTable GetSkillTable(Skill s, LeagueType lt) { return t.GetSkillTable(s, L(lt)); }
+            public ID2DLeagueSpecificTrackData GetLeagueSpecificTrackData(LeagueType lt) { return t.GetLeagueSpecificTrackData(L(lt)); }
+        }
+
+        static void AfterFinder(ref ID2DConvertedTrackData __result)
+        {
+            try
+            {
+                string id = CurrentTrack(), table;
+                if (__result == null || id == null || !s_dirt.TryGetValue(id, out table) || table != "Eldora")
+                    return;
+                __result = new TruckData(__result);
+                Log(id + ": Eldora's Truck data for " + MGIOptionsHub.GetGlobal().GetLeague());
+            }
+            catch (Exception e) { Log("dirt data error: " + e.Message); }
+        }
+
+        // as the game files its own dirt tracks: 0 = short and banked, 1 = longer (Eldora, Solebury, Richmond), 2 = road course; -1 = not ours
+        static int Dirt(TrackInfo t)
+        {
+            string table;
+            string id = s_dirt.Count == 0 || (object)t == null ? null : ((ITrackInfo)t).resourceId;
+            if (id == null || !s_dirt.TryGetValue(id, out table))
+                return -1;
+            return table == "Jefferson" ? 2 : table == "Eldora" || table == "Solebury" || table == "RichmondDirt" ? 1 : 0;
+        }
+
+        static void After_trackType(TrackInfo __instance, ref TrackType __result)
+        {
+            int k = Dirt(__instance);
+            if (k >= 0)
+                __result = k == 2 ? TrackType.DIRT_ROAD : k == 1 ? TrackType.DIRT_LONG : TrackType.DIRT_SHORT;
+        }
+
+        static void After_driverRankingCategory(TrackInfo __instance, ref DriverRankingCategory __result)
+        {
+            int k = Dirt(__instance);
+            if (k >= 0)
+                __result = k == 2 ? DriverRankingCategory.DRC_DIRT_ROAD : k == 1 ? DriverRankingCategory.DRC_DIRT_LONG : DriverRankingCategory.DRC_DIRT_SHORT;
+        }
+
+        static void After_highlineCategory(TrackInfo __instance, ref HighLineCategory __result)
+        {
+            if (Dirt(__instance) >= 0)
+                __result = HighLineCategory.HLC_DIRT;
+        }
+
+        static void After_preferredChassisType(TrackInfo __instance, ref TeamChassisType __result)
+        {
+            int k = Dirt(__instance);
+            if (k >= 0)                              // the game itself makes "short track" of these for every series but Dirt
+                __result = (TeamChassisType)(k == 2 ? 11 : k == 1 ? 9 : 6);
+        }
+
+        static void After_careerTrackUpgradeType(TrackInfo __instance, ref CareerTrackUpgradeType __result)
+        {
+            int k = Dirt(__instance);
+            if (k < 0)
+                return;
+            MGIOptionsHub hub = MGIOptionsHub.GetGlobal();
+            bool late = hub != null && hub.GetLeague() == LeagueType.DIRT;      // "banked" is an upgrade only the Dirt teams have
+            __result = k == 2 ? CareerTrackUpgradeType.ROAD : k == 1 || !late ? CareerTrackUpgradeType.FLAT : CareerTrackUpgradeType.BANKED;
+        }
+
+        static void HookNight(Harmony h)
+        {
+            MethodInfo da = typeof(TimeOfDayToggle).GetMethod("do_awake", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+            if (da == null || da.ReturnType != typeof(void))
+            {
+                Log("TimeOfDayToggle.do_awake not found - night tracks have no floodlights");
+                return;
+            }
+            h.Patch(da, new HarmonyMethod(typeof(Main).GetMethod("BeforeTimeOfDay", BindingFlags.Static | BindingFlags.NonPublic)), null);
+            Log("hooked TimeOfDayToggle.do_awake (floodlights)");
+        }
+
+        // Heat 5's own night lights (Homestead): direction, intensity, colour; the first casts shadows
+        static readonly float[][] LIGHTS = {
+            new float[] { 0.761f, 0.066f, 0.094f, 0.639f, 1.2f, 0.86f, 0.90f, 0.93f },
+            new float[] { 0.262f, -0.137f, -0.666f, 0.685f, 0.5f, 0.88f, 0.88f, 0.83f },
+            new float[] { -0.657f, 0.681f, -0.283f, 0.159f, 0.5f, 0.88f, 0.88f, 0.83f },
+            new float[] { -0.651f, 0.575f, 0.295f, -0.397f, 0.5f, 0.88f, 0.88f, 0.83f },
+            new float[] { -0.321f, 0.419f, -0.639f, 0.559f, 0.5f, 0.88f, 0.88f, 0.83f } };
+
+        static void BeforeTimeOfDay(TimeOfDayToggle __instance)
+        {
+            try
+            {
+                string id = CurrentTrack();
+                if (id == null || SlotValue(id, "night_lights") != "1")
+                    return;
+                FieldInfo f = typeof(TimeOfDayToggle).GetField("m_nightLights", BindingFlags.Instance | BindingFlags.NonPublic);
+                if (f == null)
+                {
+                    Log(id + ": m_nightLights not found - no floodlights");
+                    return;
+                }
+                GameObject[] old = f.GetValue(__instance) as GameObject[];
+                if (old != null)
+                    foreach (GameObject o in old)
+                        if (o != null)
+                            o.SetActive(false);              // the base track's lamps stand where the base track is
+                GameObject root = new GameObject("TS_NightLights");
+                root.transform.SetParent(__instance.transform.parent, false);
+                for (int i = 0; i < LIGHTS.Length; i++)
+                {
+                    float[] v = LIGHTS[i];
+                    GameObject g = new GameObject("TS_NightLight" + i);
+                    g.layer = 27;
+                    g.transform.SetParent(root.transform, false);
+                    g.transform.rotation = new Quaternion(v[0], v[1], v[2], v[3]);
+                    Light l = g.AddComponent<Light>();
+                    l.type = LightType.Directional;
+                    l.intensity = v[4];
+                    l.color = new Color(v[5], v[6], v[7], 0f);
+                    l.bounceIntensity = 0f;
+                    l.shadows = i == 0 ? LightShadows.Soft : LightShadows.None;
+                    l.cullingMask = i == 0 ? ~1 : ~(1 | 1 << 9);
+                }
+                f.SetValue(__instance, new GameObject[] { root });      // the game switches it on and off with the hour
+                List<Material> lamps = new List<Material>();
+                foreach (MeshRenderer r in UnityEngine.Object.FindObjectsOfType<MeshRenderer>())
+                    foreach (Material m in r.sharedMaterials)
+                        if (m != null && m.name.EndsWith("~lamp", StringComparison.Ordinal) && !lamps.Contains(m))
+                            lamps.Add(m);
+                __instance.TimeOfDayUpdateEvent += delegate(TimeOfDay t)
+                {
+                    float e = t == TimeOfDay.NIGHT ? 1.6f : 0f;
+                    foreach (Material m in lamps)
+                        if (m != null)
+                            m.SetColor("_EmissionColor", new Color(e, e, e, 1f));
+                    Log(id + ": " + t + ", " + lamps.Count + " lamp materials");
+                };
+                Log(id + ": floodlights in place, " + (old != null ? old.Length : 0) + " night objects of the base track off");
+            }
+            catch (Exception e) { Log("floodlights error: " + e.Message); }
+        }
+
         // does any installed track's slot.txt have a line whose key starts like this?
         static bool Any(string key)
         {
@@ -185,6 +533,8 @@ namespace H5TrackStudio.TrackAI
                 if (id == null || dst == null)
                     return;
                 float k = Scale(id, "laps.scale"), t = Scale(id, "laptime.scale");
+                if (MGIOptionsHub.GetGlobal().GetLeague() != LeagueType.DIRT)
+                    t *= Scale(id, "laptime.stock");             // stock cars on a dirt track whose lap times are a late model's
                 if (k == 1f && t == 1f)
                     return;
                 IValueFileObjectCollectionProvider src = dst;

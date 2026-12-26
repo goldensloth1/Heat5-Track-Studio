@@ -186,6 +186,18 @@ def road_materials(pr, y_off, col, log):
     return road, asphalt
 
 
+def lamp_img(fn):
+    """What of a lamp's picture shines at night: its brightest parts, not the pole"""
+    def make():
+        a = np.array(fn(), np.float32)
+        lum = a[..., :3].max(2) * (a[..., 3] > 0.3)
+        k = np.clip((lum / max(float(lum.max()), 1e-3) - 0.65) / 0.25, 0, 1)[..., None]
+        a[..., :3] *= k * k * (3 - 2 * k)
+        a[..., 3] = 1
+        return a
+    return make
+
+
 def build(pr, out_dir, log=print):
     import gc
     for most in (8, 1):
@@ -401,8 +413,9 @@ def _build(pr, out_dir, tw, log):
         # ground without any detail of its own: the fine structure of its own picture, tiled small over the ground (its art, nothing else's)
         if o["detail"] is None and key in ground and key not in ml_zones and o["kind"] == "opaque" and key in main_fn \
                 and ground[key] > (0.9 if is_road else 1.5):
-            o["detail"] = tw.add(f"{o['main']}_self", "detail", self_detail(main_fn[key], 0.5), cap=CAP["detail"])
-            o["detail_normal"] = tw.add(f"{o['main']}_selfn", "normal", self_detail(main_fn[key], 0.5, normal=True), cap=CAP["normal"])
+            tag = "2" if is_road else ""
+            o["detail"] = tw.add(f"{o['main']}_self{tag}", "detail", self_detail(main_fn[key], 0.5, lines=is_road), cap=CAP["detail"])
+            o["detail_normal"] = tw.add(f"{o['main']}_selfn{tag}", "normal", self_detail(main_fn[key], 0.5, normal=True, lines=is_road), cap=CAP["normal"])
             o["detail_bump"] = 0.4
             o["detail_st"] = [1 / SELF_M, 1 / SELF_M, 0, 0]
             o["uvsec"] = 1.0
@@ -413,6 +426,9 @@ def _build(pr, out_dir, tw, log):
         o["ms"] = gm or tw.add(f"TS_ms{int(round(sm * 100)):02d}", "mg", lambda sm=sm: np.dstack([np.full((4, 4, 3), SPEC),
                                                                                               np.full((4, 4), sm)]).astype(np.float32))
         o["ground"] = key in ground
+        if m.get("lamp") and o["emis"] is None:             # black by day; the plugin turns it up at night
+            o["emis"] = tw.add(f"{o['main']}_lamp", "albedo", lamp_img(main_fn[key]), alpha_test=False) if key in main_fn else o["main"]
+            o["night_glow"] = True
         # leaves, grass and soil have no shine at all (builder: matt materials)
         shader = str(m.get("shader") or "").lower()
         o["matt"] = o["kind"] != "blend" and not is_road and (key in ground or "tree" in shader or "grass" in shader)
@@ -508,6 +524,7 @@ def _build(pr, out_dir, tw, log):
     lift_dark(groups, materials, ground, d, col, y_off, tw, log)
     coarse_grain(groups, materials, ground, d, col, y_off, tw, log)
     seen_from_the_track(groups, materials, d, col, y_off, log)
+    tree_backs(groups, materials, log)
     tw.finish()
     meshes = []
     for key, parts in groups.items():
@@ -670,14 +687,38 @@ def lift_curve(m, least=ROAD_MIN):
     return float(np.clip(1 + (least / max(m, 1e-4) - 1) * (1 + (m / 0.08) ** 2), 1.0, 7.0))
 
 
-def lifted(make, g):
+def calm(ln, dark, g, most=0.4):
+    """Evens out the fine structure of a texture which was made much lighter (ln: linear colours): what hardly shows in a near black picture
+    glares at five times the light (Bristol's night dirt looked like scales). Only what is rougher than `most` (spread of the natural
+    logarithm), only from g 1.5 up, and never the paint (not dark)."""
+    from scipy.ndimage import gaussian_filter
+    if g <= 1.5 or not dark.any():
+        return ln
+    w = dark[..., 0].astype(np.float32)
+    y = ln @ LUM
+    e = np.log(np.maximum(y, 2e-3))
+    r = max(y.shape[0], y.shape[1]) / 40
+    flat = gaussian_filter(e * w, r, mode="wrap") / np.maximum(gaussian_filter(w, r, mode="wrap"), 1e-3)
+    d = (e - flat) * w
+    sd = float(np.sqrt((d ** 2).sum() / w.sum()))
+    if sd <= most:
+        return ln
+    want = np.exp(flat + d * (most / sd))
+    want *= (y * w).sum() / max(float((want * w).sum()), 1e-6)                  # as bright on the whole as before
+    hue = (ln * w[..., None]).sum((0, 1)) / max(float((y * w).sum()), 1e-6)     # black specks have no colour of their own: the surface's
+    own = np.clip(y / 0.03, 0, 1)[..., None]
+    new = want[..., None] * (ln / np.maximum(y, 1e-5)[..., None] * own + hue * (1 - own))
+    return np.where(dark, new, ln)
+
+
+def lifted(make, g, even=True):
     """dark tones x g, light ones (paint, kerbs) as they are; steadily rising, so what was lighter stays lighter"""
     def f():
         a = np.array(make(), np.float32)
         ln = srgb_to_lin(np.clip(a[..., :3], 0, 1))
         y = (ln @ LUM)[..., None]
         k = 1 + (g - 1) / (1 + (y / 0.08) ** 2)
-        ln = ln * k
+        ln = calm(ln * k, y < 0.15, g) if even else ln * k
         # a dark texture's colour is stronger than the surface's (Five Flags' grass turned neon green): the more light, the more it is evened out
         grey = 0.35 * (1 - 1 / k)
         a[..., :3] = lin_to_srgb(np.clip(ln * (1 - grey) + (ln @ LUM)[..., None] * grey, 0, 1))
@@ -718,6 +759,42 @@ def seen_there(C, N, back, k, near, at_once=3_000_000):
         yes[left[a:b]] = np.bincount(row, hits, minlength=len(got)) > 0
         a = b
     return np.where(yes)[0]
+
+
+def back_side(P, U, T, pick):
+    """Triangles `pick` of a mesh are going to be drawn from behind as well -> (triangles, texture coordinates) for that:
+    with the other half of each rectangle (half a sign stood in the air), and the picture turned round, so that writing reads right."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    # one number per place and texture coordinate: pieces that only share a place are different pictures
+    _, v = np.unique(np.c_[np.round(P, 3), np.round(U, 4)], axis=0, return_inverse=True)
+    v = v.ravel()[T]
+    e = np.sort(np.stack([v, np.roll(v, -1, 1)], 2).reshape(-1, 2), axis=1)
+    _, e = np.unique(e, axis=0, return_inverse=True)
+    e = e.ravel().reshape(-1, 3)
+    n = np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]])
+    n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+    pick = np.unique(pick)
+    # the other half lies across the longest edge
+    long = np.linalg.norm(P[np.roll(T[pick], -1, 1)] - P[T[pick]], axis=2).argmax(1)
+    of = dict(zip(e[pick, long].tolist(), pick.tolist()))
+    more = [j for j in np.where(np.isin(e, list(of)).any(1))[0] if any(q in of and n[j] @ n[of[q]] > 0.9999 for q in e[j].tolist())]
+    pick = np.unique(np.r_[pick, np.asarray(more, pick.dtype)])
+    t, w = T[pick], v[pick]
+    U = np.array(U, copy=True)
+    m = len(t)
+    part = connected_components(coo_matrix((np.ones(w.size), (np.repeat(np.arange(m), 3), m + w.ravel())), (m + int(v.max()) + 1,) * 2), directed=False)[1][:m]
+    part = np.unique(part, return_inverse=True)[1]
+    for k in range(part.max() + 1):
+        q = t[part == k]
+        # which way does the picture run along the wall? how far u and v change over the horizontal edges
+        a, b = q, np.roll(q, -1, 1)
+        d, w = P[b] - P[a], np.abs(U[b] - U[a])
+        flat = np.abs(d[..., 1]) < 0.3 * np.linalg.norm(d, axis=2)
+        c = 1 if w[flat][:, 1].sum() > w[flat][:, 0].sum() else 0
+        x = np.unique(q)
+        U[x, c] = U[x, c].min() + U[x, c].max() - U[x, c]
+    return t, U
 
 
 def seen_from_the_track(groups, materials, d, col, y_off, log, reach=45.0, near=0.9):
@@ -797,12 +874,51 @@ def seen_from_the_track(groups, materials, d, col, y_off, log, reach=45.0, near=
     for i in np.unique(add[:, 0]):
         key, part = todo[int(i)]
         P, Nr, U, T = part[:4]
-        t = np.asarray(T)[add[add[:, 0] == i, 1]]
+        t, U = back_side(np.asarray(P, np.float64), np.asarray(U), np.asarray(T), add[add[:, 0] == i, 1])
         u_, inv = np.unique(t.ravel(), return_inverse=True)
-        groups[key].append((np.asarray(P)[u_], -np.asarray(Nr)[u_], np.asarray(U)[u_], inv.reshape(-1, 3)[:, [0, 2, 1]], *part[4:]))
+        groups[key].append((np.asarray(P)[u_], -np.asarray(Nr)[u_], U[u_], inv.reshape(-1, 3)[:, [0, 2, 1]], *part[4:]))
     if len(add):
         log(f"  walls: {len(add)} faces a car could hit but not see (they only showed from behind) are drawn from the track side too")
     return len(add)
+
+
+def tree_backs(groups, materials, log):
+    """NR2003's rows of trees are sheets, some in two halves: the crowns with a cut out outline and the solid lower part. Cut out pictures are
+    drawn from both sides, solid ones from their front only: from behind the crowns hung in the air (Rouen). Solid sheets with a tree picture
+    get a back as well, unless something is drawn there that looks that way."""
+    from .trees import NAME
+    keys = [k for k in groups if ".mip" in k.lower() and NAME.search(k) and materials[k]["kind"] in ("opaque", "detail") and not materials[k]["road"]]
+    if not keys:
+        return 0
+
+    def faces(part):
+        t = np.asarray(part[0], np.float64)[np.asarray(part[3])]
+        n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+        ln = np.linalg.norm(n, axis=1)
+        return t.mean(1), n / np.maximum(ln, 1e-9)[:, None], (ln > 1e-6) & (np.abs(n[:, 1]) < 0.7 * ln)
+    at = lambda c, n: list(map(tuple, np.c_[np.round(c / 0.1), np.round(n)].astype(np.int64)))
+    there = set()
+    for k in groups:
+        if ".mip" in k.lower():
+            for part in groups[k]:
+                if len(part[3]):
+                    c, n, up = faces(part)
+                    there.update(at(c[up], n[up]))
+    count = 0
+    for k in keys:
+        for part in list(groups[k]):
+            if not len(part[3]):
+                continue
+            c, n, up = faces(part)
+            up = np.where(up)[0]
+            T = np.asarray(part[3])[[i for i, q in zip(up, at(c[up], -n[up])) if q not in there]]
+            if len(T):
+                u_, inv = np.unique(T.ravel(), return_inverse=True)
+                groups[k].append((np.asarray(part[0])[u_], -np.asarray(part[1])[u_], np.asarray(part[2])[u_], inv.reshape(-1, 3)[:, [0, 2, 1]], *part[4:]))
+                count += len(T)
+    if count:
+        log(f"  trees: {count} solid faces of tree rows are drawn from both sides (from behind only the crowns were seen)")
+    return count
 
 
 def lift_dark(groups, materials, ground, d, col, y_off, tw, log):
@@ -850,7 +966,7 @@ def lift_dark(groups, materials, ground, d, col, y_off, tw, log):
         if use(k, o):
             s = o["main"]
             if s not in new:
-                new[s] = tw.add(f"lift3_{g:.1f}_{s}", make=lifted(tw.makes[s], g), **tw.args[s])
+                new[s] = tw.add(f"lift4_{g:.1f}_{s}", make=lifted(tw.makes[s], g, ground is None), **tw.args[s])
             o["main"] = new[s]
     what = "road" if ground is None else "grass"
     log(f"  {what}: its texture reflects {100 * m:.1f}% of the light, near black in Heat 5: dark tones x {g:.1f} on {len(new)} {what} textures")
@@ -984,14 +1100,41 @@ def relief(a, normal=0.16):
     return f
 
 
-def self_detail(make, w, normal=False):
-    """The fine structure of a ground picture as a tile: its middle part without the large shades, edges blended so that it repeats."""
+def without_paint(c):
+    """A road picture with its painted lines filled from the plain asphalt beside them. As a small repeating tile they would run all over the
+    road (Rouen: white dashes every 1.5 m). c: h x w x 3, 0..1; the same array when there is no paint."""
+    from scipy.ndimage import binary_dilation, binary_opening
+    g = c.mean(-1)
+    m = float(np.median(g))
+    paint = binary_opening(g > max(1.45 * m, m + 0.1), np.ones((2, 2)))
+    if not 0.0005 < paint.mean() < 0.25:                                        # none; or a rough picture whose light parts are no lines
+        return c
+    n = max(c.shape[0] // 128, 1)
+    paint = binary_dilation(paint, np.ones((3, 3)), iterations=n + 1)
+    if paint.mean() > 0.6:
+        return c
+    c, left = c.copy(), paint.copy()
+    for k in (0.11, 0.19, 0.31, 0.43, 0.07):
+        for ax in (1, 0):
+            j = int(k * c.shape[ax]) or 1
+            ok = left & ~np.roll(paint, j, ax)
+            c[ok] = np.roll(c, j, ax)[ok]
+            left &= ~ok
+    c[left] = np.median(c[~paint], 0)
+    return c
+
+
+def self_detail(make, w, normal=False, lines=False):
+    """The fine structure of a ground picture as a tile: its middle part without the large shades, edges blended so that it repeats.
+    lines: painted lines are taken out first."""
     def f():
         from scipy.ndimage import gaussian_filter
         a = make()
         n = min(512, a.shape[0], a.shape[1])
         y, x = (a.shape[0] - n) // 2, (a.shape[1] - n) // 2
         c = a[y:y + n, x:x + n, :3].astype(np.float32)
+        if lines:
+            c = without_paint(c)
         c = np.clip(c / np.maximum(gaussian_filter(c, (n / 24, n / 24, 0), mode="nearest"), 0.02), 0.2, 3)
         r = np.linspace(0, 1, n, endpoint=False)
         r = np.clip(np.abs(r - 0.5) * 2, 0, 1) ** 3                              # 1 at the edges: there the half-shifted copy shows

@@ -16,8 +16,10 @@ import shutil
 
 import numpy as np
 
+from .core import lamps as LAMPS
 from .core import scene as S
 from .core import tsm
+from .h5 import pitway as PITWAY
 from .legacy import project_v1 as P1
 
 
@@ -29,6 +31,11 @@ def _v1_order(nodes):
     if nodes and all(k is not None for k in keys):
         return [n for _, n in sorted(zip(keys, nodes), key=lambda x: x[0])]
     return nodes
+
+
+# m. One tree 3.5e31 m up (Nelson Ledges, NR2003) and the search for "is a wall drawn here" ran over its number range: it found nothing
+# anywhere, and most of the track's real walls were taken out as invisible ones
+FAR = 200000.0
 
 
 def flatten(pr, out=None, log=print):
@@ -50,6 +57,7 @@ def flatten(pr, out=None, log=print):
 
     # materials
     used_tex = {}
+    lamps = LAMPS.find(sc)[0] if se.get("time_of_day") in ("night", "both") else ()
 
     names_taken = {}
 
@@ -78,6 +86,8 @@ def flatten(pr, out=None, log=print):
             rec["ground"] = m["ground"]
         if m.get("glow"):
             rec["glow"] = True
+        if mid in lamps:
+            rec["lamp"] = True                # a track light: glows in a night race (h5/night.py)
         s = m.get("src") or {}
         if s.get("kind") == "kn5":
             rec["source"] = {"kind": "kn5", "file": s["file"], "name": s["name"]}
@@ -106,6 +116,7 @@ def flatten(pr, out=None, log=print):
     nodes = [n for n in S.walk(sc) if n["kind"] == "mesh" and n.get("mesh")]
     nodes = _v1_order(nodes)
     n_skip = {"skinned": 0, "deleted": 0}
+    lost, sane = [], {}
     for n in nodes:
         tags = n.get("tags") or {}
         if tags.get("skinned"):
@@ -120,13 +131,22 @@ def flatten(pr, out=None, log=print):
                                 "verts": int(len(m.pos)), "tris": int(len(m.idx) // 3)}
             mesh_id[ref] = mid
         mid = mesh_id[ref]
+        M = W[n["id"]]
+        if ref not in sane:
+            pos = np.asarray(pr.store.mesh(ref).pos, np.float64)
+            sane[ref] = np.r_[pos.min(0), pos.max(0)] if len(pos) and np.isfinite(pos).all() else (None if len(pos) else np.zeros(6))
+        box = sane[ref]
+        if box is not None:                                  # its corners in the world
+            box = np.array([[box[a], box[b], box[c], 1.0] for a in (0, 3) for b in (1, 4) for c in (2, 5)]) @ np.asarray(M, np.float64).T[:, :3]
+        if box is None or not np.isfinite(box).all() or np.abs(box).max() > FAR:
+            lost.append(n["name"])
+            continue
         # one v1 mesh carries one material: a node whose material differs from the first user gets its own mesh record
         mat = mkey.get(n.get("material"))
         if d["meshes"][mid]["material"] != mat:
             alt = f"{mid}_{len(d['meshes'])}"
             d["meshes"][alt] = dict(d["meshes"][mid], material=mat)
             mid = alt
-        M = W[n["id"]]
         lod = n.get("lod")
         render = bool(n.get("in_game")) and (not lod or lod[0] <= 0) and not n.get("deleted")
         if n.get("deleted"):
@@ -143,8 +163,18 @@ def flatten(pr, out=None, log=print):
                              "physics": n.get("collision"), "cast_shadows": bool(n.get("shadows", True)),
                              "transparent": bool(n.get("transparent")), **({"deleted": True} if n.get("deleted") else {}),
                              **({"ac_key": tags["ac_key"]} if tags.get("ac_key") else {})})
+    if lost:
+        log(f"  {len(lost)} object(s) left out, their place or shape is a broken number in the download (more than {FAR / 1000:.0f} km away): "
+            + ", ".join(sorted(set(lost))[:6]))
     with open(os.path.join(out, "project.json"), "w", encoding="utf-8") as f:
         json.dump(d, f)
     log(f"flattened for the build: {len(d['objects'])} objects, {len(d['meshes'])} meshes, {len(d['materials'])} materials, "
         f"{len(used_tex)} textures (left out: {n_skip['skinned']} skinned, {n_skip['deleted']} deleted)")
-    return P1.Project(out)
+    flat = P1.Project(out)
+
+    def tris(o):
+        v, i, _, _ = flat.object_world(o)
+        return np.asarray(v, np.float64)[i]
+    if PITWAY.reroute(flat.d, tris, log):
+        flat.save()
+    return flat

@@ -7,6 +7,7 @@ lap 1 and laps were 12 % slower than the AI's target, none and 0 % without the t
 import numpy as np
 
 STEP = 0.25         # m: a side lower than this is a kerb, wheels go up it
+SLIVER = 12.0, 2.0, 4.0      # m: a steep ground triangle longer and narrower than this is looked at in pieces this long
 FLAT = 0.7          # |normal.y| over this = a top, not a wall
 
 
@@ -29,6 +30,44 @@ def clean(W, log=print):
     return np.concatenate([P, P[:, [0, 2, 1]]])
 
 
+def joints(W, line, log=print, near=14.0, thick=0.7):
+    """The walls (n, 3, 3) without the end faces inside a wall that goes on: NR2003 walls are boxes set end to end, each with both its ends.
+
+    A car that rubs along the wall leans a few cm into it and met the next box's end head-on (Mosport's oval: 55 -> 20 m/s in the middle of
+    the straight, 26 of 40 cars out). An end that stands out, or over a lower neighbour, stays."""
+    from scipy.spatial import cKDTree
+    from . import reach
+    if len(W) < 4 or len(line) < 4:
+        return W
+    L = np.asarray(line, np.float64)[:, :3]
+    n = np.cross(W[:, 1] - W[:, 0], W[:, 2] - W[:, 0])
+    n /= np.maximum(np.linalg.norm(n, axis=1), 1e-9)[:, None]
+    d, i = cKDTree(L[:, [0, 2]]).query(W.mean(1)[:, [0, 2]])
+    h = n * [1, 0, 1]
+    h /= np.maximum(np.linalg.norm(h, axis=1), 1e-9)[:, None]
+    t = np.stack([h[:, 2], 0 * h[:, 0], -h[:, 0]], 1)               # along the face, level
+    u = np.einsum("nij,nj->ni", W, t)
+    cand = np.where((np.abs(n[:, 1]) < 0.2) & (np.ptp(u, axis=1) < thick) & (np.ptp(W[:, :, 1], axis=1) > 0.3) & (d < near + 10.0))[0]
+    if not len(cand):
+        return W
+    rays = reach.Walls(W.reshape(-1, 3), np.arange(len(W) * 3).reshape(-1, 3))
+    k = np.arange(len(cand))
+    P, T, H, A = W[cand], t[cand], h[cand], L[i[cand]]
+    side = np.where(((A - P.mean(1)) * T).sum(1) > 0, 1.0, -1.0)[:, None] * T          # towards the track
+    front = P[k, np.einsum("nij,nj->ni", P, side).argmax(1)]                          # its corner on the track's side
+    lo, hi = P[:, :, 1].min(1), P[:, :, 1].max(1)
+    inside = np.ones(len(cand), bool)
+    for s in (0.35, -0.35):
+        for y in (lo + 0.3 * (hi - lo), hi - 0.2):
+            o = front + H * s + side * 0.2
+            o[:, 1] = y
+            hit = rays.first(o, -side, 0.4)
+            inside &= np.isfinite(hit) & (hit < 0.4)
+    if inside.any():
+        log(f"  walls: {int(inside.sum())} end faces inside a wall that goes on left out (cars rubbing along it met them head-on)")
+    return np.delete(W, cand[inside], axis=0)
+
+
 def high_steps(P, ground, log=print):
     """The steep pieces of the ground that really are walls: (n, 3, 3) without the sides of kerbs and other steps under STEP.
 
@@ -37,6 +76,12 @@ def high_steps(P, ground, log=print):
         return P
     from .common import Ground
     g = Ground([(ground.reshape(-1, 3), np.arange(len(ground) * 3).reshape(-1, 3))], cell=2.0)
+    # a sheet of grass 140 m wide that is a slope at its far side has slivers between its strips: steep, and nothing of a step where they
+    # come to a point, beside the road. Whole, each was a blade standing out across the way (Bathurst V2: 70 -> 46 m/s, and into the air)
+    e = np.linalg.norm(P - np.roll(P, -1, axis=1), axis=2).max(1)
+    thin = (e > SLIVER[0]) & (np.linalg.norm(np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0]), axis=1) / np.maximum(e, 1e-9) < SLIVER[1])
+    if thin.any():
+        P = np.concatenate([P[~thin], _split(P[thin], SLIVER[2])[0]])
     n = np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0])[:, [0, 2]]
     n /= np.maximum(np.linalg.norm(n, axis=1), 1e-9)[:, None]
     c = P.mean(1, keepdims=True)

@@ -614,6 +614,14 @@ def detect_source(path):
             return {"kind": None, "why": f"This holds {len(hits)} tracks. Pick one:",
                     "choices": [{"path": h_["path"], "name": h_["name"], "label": h_["label"]} for h_ in hits[:40]]}
     if not hit:
+        try:
+            here = sorted(n for n in os.listdir(p0) if not n.startswith("."))
+            exe = next((n for n in here if n.lower().endswith(".exe")), None) if len(here) <= 6 else None      # not a full Downloads folder
+        except OSError:
+            exe = None
+        if exe:
+            return {"kind": None, "why": f"This download is an installer ({exe}), not the track's files. The studio never runs programs: "
+                                         "look for a .zip or .rar of the track, or open the folder an installed copy is in."}
         return {"kind": None, "why": "No track found here. An NR2003 track folder has a .dat file and track.ini; "
                                      "an Assetto Corsa track folder has .kn5 files and a models.ini or ui folder."}
     return hit

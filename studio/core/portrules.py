@@ -288,6 +288,8 @@ def auto_pit_limit(pr):
 SKY_RE = re.compile(r"(^|[^a-z])(sky ?(sphere|dome|box)|ultra_?dynamic_?sky|skydome)|mat_physics|basicshapematerial|mi_trackmap|"
                     r"invisible_?wall|(^|[^a-z])collider", re.I)
 HUGE_M = 3000.0
+SKYBOX = re.compile(r"sky ?box", re.I)           # a sky, or a luxury suite over a grandstand: its size tells
+SUITE_M = 600.0
 
 
 def _aabb(pr, ref, cache):
@@ -336,16 +338,18 @@ def p50(c):
         # NR2003 horizons are flat or low (Detroit "horizon", Spa / Laguna Seca ground planes): those stay
         if ext is not None and float(np.linalg.norm(ext)) > HUGE_M and ext[1] > 0.3 * max(ext[0], ext[2]) and not n.get("collision"):
             huge.append(n)
+        elif ext is not None and max(ext[0], ext[2]) < SUITE_M and SKYBOX.search(n.get("name", "") + " " + mname):
+            continue
         elif SKY_RE.search(n.get("name", "")) or SKY_RE.search(mname):
             named.append(n)
     out = []
     if huge:
         out.append(_f(R["P-50"], f"{len(huge)} object(s) over {HUGE_M / 1000:.0f} km across with no collision, e.g. {huge[0]['name']}: a source "
-                      f"sky sphere draws as an opaque shell = a BLACK screen in game (Nordschleife 0.1.2)", target=huge[0]["id"],
+                      f"sky sphere hides Heat 5's own sky behind an opaque shell", target=huge[0]["id"],
                       fix={"kind": "auto", "op": "hide_objects", "ids": [n["id"] for n in huge], "label": "leave them out of the game"}))
     if named:
         out.append(_f(R["P-50"], f"{len(named)} helper object(s) (sky / physics / basic-shape / track-map materials), e.g. {named[0]['name']}: "
-                      f"invisible in the source game, drawn in NASCAR 26 (grey walls, decal sheets on the road)", severity="warn",
+                      f"invisible in the source game, drawn in Heat 5 (grey walls, decal sheets on the road)", severity="warn",
                       target=named[0]["id"],
                       fix={"kind": "auto", "op": "hide_objects", "ids": [n["id"] for n in named], "label": "leave them out of the game"}))
     return out

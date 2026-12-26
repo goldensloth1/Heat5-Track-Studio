@@ -645,7 +645,8 @@ def _rd_texcoords(r, f):
 def _rd_wsection(r, f):
     _base(r, f)
     f["ws_version"] = r.u32()                 # 7
-    f["dlat"] = r.f32(2)                      # track-facing side, segment start / end
+    # track-facing side, segment start / end; version 5 (Rouen, an early track) has doubles, as the floor strips up to version 4
+    f["dlat"] = tuple(float(x) for x in (r.f32(2) if f["ws_version"] >= 6 else r.f64(2)))
     f["flag8"] = r.u8()
     f["w3"] = r.u32()
     f["dims"] = r.f64(6)                      # height start, height end, 4 thicknesses
@@ -687,14 +688,16 @@ def _rd_wsection(r, f):
 
 
 # ------------------------------------------------------------------------------- parsing
-def parse(data):
+def parse(data, strict=True):
     """Parse a whole .3do / .ptf buffer.  Returns (root Node, {objectId: Node}).
     Raises ParseError unless the graph consumes the buffer exactly (zero bytes after it are padding).
 
     Padding: the SAME model is found with different numbers of zero bytes after its graph in different tracks (774 of the
     1,125 models that occur more than once in 51 track archives: fence_cone.3do with 0 in Kentucky, 7 in Indianapolis, 28 in
     Atlanta 2022), so those bytes are what a repacking tool left, not model data; no file has anything but zeros there.
-    (Until 1.0.4 more than 16 of them was an error, which lost six of Atlanta 2022's models.)"""
+    (Until 1.0.4 more than 16 of them was an error, which lost six of Atlanta 2022's models.)
+    strict=False (models): leftovers of an older, larger file behind a whole graph are fine too. The graph says itself where it ends;
+    EuroSpeedway's main grandstand (8,458 triangles), Nelson Ledges' bridge and Mallala's stand were left out for them (2026-12-25)."""
     r = _Reader(data)
     try:
         root = r.obj()
@@ -705,7 +708,7 @@ def parse(data):
     except RecursionError:
         raise ParseError(f"objects nested too deep at {r.o:#x} (a chain of more than ~{sys.getrecursionlimit() // 2} primitives)") from None
     rest = r.d[r.o:]
-    if any(rest):
+    if any(rest) and (strict or not any(n.cls == "ShapeDescriptor" for n in r.objs.values())):
         raise ParseError(f"parse stopped at {r.o:#x} of {len(r.d):#x}: {len(rest)} bytes left, starting {rest[:16].hex(' ', -4)}")
     return root, r.objs
 
@@ -857,7 +860,7 @@ def load_3do(data, state=None):
     Z up, metres.  A Shape reached twice under the same transform (e.g. one LodSwitch shared by
     two Weekend states) is emitted once; `states` is a visible path if any, other paths are in
     `alt_states`."""
-    root, _ = parse(data)
+    root, _ = parse(data, strict=False)
     st = dict(DEFAULT_STATE)
     if state:
         st.update(state)
@@ -871,10 +874,14 @@ def load_3do(data, state=None):
         if c == "StateSwitchDescriptor":
             var, thr = node.f["variable"], node.f["thresholds"]
             val = st.get(var, _default_value(var))
+            k = len(node.f["children"])
+            # practice and qualifying listed, but no entry for the race: the last one goes on (The Bend's and Monza's stands were
+            # empty). A switch with one entry is meant for that day only and stays off.
+            last = var == "Weekend" and k > 1 and len(thr) > k and val == float(thr[k])
             for i, ch in enumerate(node.f["children"]):
                 lo = float(thr[i]) if i < len(thr) else float("nan")
                 hi = float(thr[i + 1]) if i + 1 < len(thr) else float("inf")
-                show = (i == 0) if val is None else (lo <= val < hi)
+                show = (i == 0) if val is None else (lo <= val < hi) or (last and i == k - 1)
                 visit(ch, M, lods, states + [(var, i, lo, hi)], visible and show, tags)
         elif c == "LodSwitchDescriptor":
             thr = node.f["thresholds"]
@@ -923,6 +930,7 @@ def load_3do(data, state=None):
             m = dict(
                 name=node.f["name"],
                 texture=tex.f["file"] if tex is not None else None,
+                colour=(tuple(float(x) for x in app.f["material"][:3]) if app is not None and tex is None else None),       # a plain colour
                 lightmap=(app.f["textures"][1].f["file"] if app is not None and app.f["textures"][1] is not None else None),
                 positions=pos.astype(np.float32),
                 normals=None if nrm is None else nrm.astype(np.float32),

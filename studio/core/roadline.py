@@ -32,6 +32,30 @@ def _cells(T, o, shape):
     return mask
 
 
+def beside(tris, p, heading):
+    """(a point in the middle of the road next to p, the way the road goes there, nearest to heading) or None"""
+    from scipy.ndimage import distance_transform_edt
+    T = np.asarray(tris, np.float64).reshape(-1, 3, 3)
+    o = T[:, :, [0, 2]].min((0, 1)) - 3 * CELL
+    shape = tuple(np.ceil((T[:, :, [0, 2]].max((0, 1)) - o) / CELL).astype(int) + 4)
+    if shape[0] * shape[1] > MOST * 4:
+        return None
+    mask = _cells(T[:, :, [0, 2]], o, shape)
+    room = distance_transform_edt(mask) * CELL
+    I = np.argwhere(mask)
+    if not len(I):
+        return None
+    C, p = (I + 0.5) * CELL + o, np.asarray(p, np.float64)
+    d = np.linalg.norm(C - p[[0, 2]], axis=1)
+    k = np.where(d < d.min() + 12.0)[0]
+    q = C[k[np.argmax(room[I[k, 0], I[k, 1]] - 0.1 * d[k])]]
+    X = C[np.linalg.norm(C - q, axis=1) < 25.0]
+    h = np.linalg.eigh(np.cov((X - X.mean(0)).T))[1][:, 1] if len(X) > 3 else np.asarray(heading, np.float64)
+    v = T.reshape(-1, 3)
+    y = v[np.argmin(np.linalg.norm(v[:, [0, 2]] - q, axis=1)), 1]
+    return np.array([q[0], y, q[1]]), (h if h @ np.asarray(heading, np.float64) >= 0 else -h)
+
+
 def lap(tris, start, heading, gate=None, step=3.0, through=(), length=None, walls=None):
     """walls: (n, 3, 3) wall triangles, the line never crosses one (a pit wall keeps the track and the pit road apart);
     tris: (n, 3, 3) paved triangles; start: a point on the road; heading: (x, z) the way the cars drive there; gate: the two ends of

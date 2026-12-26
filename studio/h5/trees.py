@@ -418,16 +418,23 @@ class Model:
                     c1 = out * w * 0.7 + off + [0, y, 0]
                     tube([a0, (a0 + c1) / 2 + [0, -0.06 * w, 0], c1], np.array([0.45, 0.3, 0.08]) * tr, 4, 3.0)
             wm = (B["out"][0] + B["out"][1]) / 2 * self.aspect
-            hw = B["half"] * self.aspect
+            # how the crown closes in over this band: a fir's cards lean with its slope and stand at its own radius there. Upright at the
+            # band's widest place they filled the cone up to a round block (Hickory's firs, 2026-12-25)
+            ra, rb = self._r(B["y"] + 0.35 * B["h"]) * self.aspect, self._r(B["y"] - 0.35 * B["h"]) * self.aspect
+            slope = float(np.clip(np.arctan2(rb - ra, 0.7 * B["h"]), 0.0, 0.8))
+            tight = float(np.clip(self._r(B["y"]) * self.aspect / max(wm, 1e-3), 0.45, 1.0))
+            fir = min(slope / 0.35, 1.0)                                         # 0: round or straight crown (as before), 1: a cone
+            wm *= 1 - fir * (1 - tight)
+            hw = B["half"] * self.aspect * (1 - fir * (1 - tight))
             for q in range(faces + inner):
                 deep = q >= faces
                 an = turn + ((q + 0.5) / max(faces, 1) if not deep else (q - faces) / max(inner, 1) + 0.13) * 2 * np.pi + rng.uniform(-0.3, 0.3)
                 out = np.array([np.cos(an), 0.0, np.sin(an)])
                 side = np.cross(up, out)
-                roll, lean = rng.uniform(-0.2, 0.2), rng.uniform(-0.1, 0.35)
+                roll, lean = rng.uniform(-0.2, 0.2) * (1 - 0.6 * fir), rng.uniform(-0.1, 0.35) * (1 - 0.6 * fir) + slope
                 vy = up * np.cos(lean) - out * np.sin(lean)
                 ax, ay = side * np.cos(roll) + vy * np.sin(roll), vy * np.cos(roll) - side * np.sin(roll)
-                size = rng.uniform(0.85, 1.1) * (1.0 if not deep else 0.95)
+                size = rng.uniform(0.85, 1.1) * (1.0 if not deep else 0.95) * (1 - 0.12 * fir)
                 rad = wm * (rng.uniform(0.5, 0.72) if not deep else rng.uniform(0.12, 0.3))
                 card(out * rad + [0, B["y"] + rng.uniform(-0.06, 0.06) * B["h"], 0], ax * hw * size, ay * hy * 0.92 * size, b,
                      (4 if deep else 2) if b == 0 or q % 2 else (5 if deep else 3), flip=rng.random() < 0.5)

@@ -70,7 +70,7 @@ def check(sab, ui_dir):
 def needs_plugin(kv):
     """slot.txt lines only our plugin can apply. Gearing and field size are H5 Core's own settings (rear_end.*, max_cars): no code.
     Most tracks ship no dll."""
-    return [k for k in kv if k.startswith("ai.") or k in ("laps.scale", "laptime.scale")]
+    return [k for k in kv if k.startswith("ai.") or k in ("laps.scale", "laptime.scale", "night_lights", "dirt_track", "two_level")]
 
 
 def core_reads_settings(game):
@@ -149,7 +149,7 @@ def find_built(out_dir, track_id=None):
     return res
 
 
-def build(pr, sab, ui_dir, version, base_name, out_dir, project_id=None, log=print):
+def build(pr, sab, ui_dir, version, base_name, out_dir, project_id=None, log=print, night_dir=None):
     probs, kv = check(sab, ui_dir)
     if probs:
         raise RuntimeError("mod check: " + "; ".join(probs))
@@ -172,6 +172,16 @@ def build(pr, sab, ui_dir, version, base_name, out_dir, project_id=None, log=pri
         if os.path.isfile(p):
             parts[f"{tr}/{key}_ui/{f}"] = p
     ai_lines = needs_plugin(kv)
+    kv_n = None
+    if night_dir:                                                     # the night version: its own folder, the same bundle
+        kv_n = read_slot(os.path.join(night_dir, "slot.txt"))
+        nd = os.path.basename(os.path.normpath(night_dir))
+        if kv_n.get("bundle") != kv["bundle"] or nd.lower() != kv_n.get("id", "").lower() + "_ui" or kv_n["id"] == tid:
+            raise RuntimeError("mod check: the night version's folder does not fit the track")
+        for f in sorted(os.listdir(night_dir)):
+            if os.path.isfile(os.path.join(night_dir, f)):
+                parts[f"{tr}/{nd}/{f}"] = os.path.join(night_dir, f)
+        ai_lines = ai_lines + [k for k in needs_plugin(kv_n) if k not in ai_lines]
     if ai_lines:
         if not os.path.isfile(PLUGIN):
             raise RuntimeError(f"the AI plugin is missing ({PLUGIN}): run tools/trackai_addon/build.sh")
@@ -185,7 +195,7 @@ def build(pr, sab, ui_dir, version, base_name, out_dir, project_id=None, log=pri
     title = f"{name} for NASCAR Heat 5 (H5 Core mod, version {version}, built {built})"
     races = "the Cup, Xfinity and Truck careers"
     if kv.get("series", "").startswith("Dirt"):
-        races = "the Dirt series" + (" and the Truck series" if "Truck17" in kv["series"] else "") + " (Heat 5's dirt cars and dirt physics)"
+        races = "the Dirt, Cup, Xfinity and Truck series (dirt physics in all four)"
     readme = f"""{title}
 {'=' * len(title)}
 Adds {name} ({kv.get('location') or 'own location'}, {kv.get('length', '?')} mi) as its own track. No stock track is replaced.
@@ -196,13 +206,14 @@ CAREER       it takes a free race in the regulation seasons by itself. To choose
              Mod Manager > Career Tracks..., pick the season, choose this track for a race, Save, start a new season.
              It is in Championship's track list and Race Now too.
 H5 CORE      {'this track sets its ' + ' and '.join(x for x, on in (('gearing', any(k.startswith('rear_end') for k in kv)), ('field size', 'max_cars' in kv)) if on) + ' in slot.txt: use an up-to-date H5 Core (H5TL.Plugins 1.3.10 or newer).' if any(k.startswith('rear_end') or k == 'max_cars' for k in kv) else 'any version with the Mods folder.'}
-SWITCH OFF   untick it in the Mod Manager's Mods Folder window (H5 Core takes the track out at the next start).
+{('NIGHT        two tracks in the game from this one mod: ' + name + ' (day) and ' + kv_n['name'] + '.' + chr(10) + ' ' * 13
+  + 'Pick either one in Race Now.' + chr(10)) if kv_n else ''}SWITCH OFF   untick it in the Mod Manager's Mods Folder window (H5 Core takes the track out at the next start).
 UNINSTALL    delete its folder from <NASCAR Heat 5>\\Mods.
 
 Notes
 - Converted from {srcname} ({os.path.basename(src.get('path', '') or '')}) with Heat 5 Track Studio, built inside Heat 5's
   {base_name} track (its physics, AI and race settings). The track art belongs to its original authors: personal use only.
-- {('What H5 Core has no setting for (passing, AI grip, laps on a tank) is applied by H5TrackLoader\\plugins\\H5TrackStudio.TrackAI.dll for this track only; '
+- {('What H5 Core has no setting for (passing, AI grip, laps on a tank, floodlights at night, stock cars on dirt) is applied by H5TrackLoader\\plugins\\H5TrackStudio.TrackAI.dll for this track only; '
     'it leaves other tracks alone.') if ai_lines else 'No plugin dll: everything is a plain file or an H5 Core setting.'}
 """
     ztmp = zp + ".tmp"

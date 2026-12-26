@@ -20,7 +20,7 @@ import time
 import numpy as np
 
 from ..core import fsutil
-from . import builder, catalog as CAT, collision, dirt as DIRT, donors as DN, gamedata, modfolder, ui, verify, visual
+from . import builder, catalog as CAT, collision, dirt as DIRT, donors as DN, gamedata, modfolder, night as NIGHT, ui, verify, visual
 
 STEPS = ["collision", "base", "gameplay", "art", "bundle", "verify", "ui", "mod"]
 LABELS = {"collision": "Collision", "base": "Base track", "gameplay": "Racing data", "art": "Track art", "bundle": "Heat 5 bundle",
@@ -87,14 +87,14 @@ def fingerprints(pr, out):
     info = d.get("info") or {}
     vis = os.path.join(out, "vis")
     return {
-        "collision": _fp(_code("collision", "common", "walls", "solid", "seal", "reach"), d.get("objects"), d.get("meshes"), d.get("surfaces"),
-                         se.get("terrain_fill"), se.get("h5_multilevel"), _coarse((d.get("line") or {}).get("points")),
+        "collision": _fp(_code("collision", "common", "walls", "solid", "seal", "reach", "slots"), d.get("objects"), d.get("meshes"), d.get("surfaces"),
+                         se.get("terrain_fill"), se.get("h5_multilevel"), se.get("bridge"), _coarse((d.get("line") or {}).get("points")),
                          _coarse((d.get("pit") or {}).get("lane"))),
-        "art": _fp(_code("visual", "common", "trees"), _code("../aclayers"), se.get("trees_3d"), _coarse((d.get("line") or {}).get("points")), DIRT.is_dirt(d), d.get("objects"), d.get("meshes"), d.get("materials"), d.get("surfaces"),
+        "art": _fp(_code("visual", "common", "trees"), _code("../aclayers"), se.get("trees_3d"), *([True] if NIGHT.wanted(d) else []), _coarse((d.get("line") or {}).get("points")), DIRT.is_dirt(d), d.get("objects"), d.get("meshes"), d.get("materials"), d.get("surfaces"),
                    d.get("source"), tex),
         "bundle": _fp(_code("builder", "common", "dirt"), DIRT.is_dirt(d), _hash(os.path.join(out, "collision.npz")), _hash(os.path.join(out, "gameplay.json")),
                       _files(os.path.join(vis, "meshes.pkl"), os.path.join(vis, "materials.json")),
-                      [info.get(k) for k in ("latitude", "longitude", "timezone")], se.get("h5_multilevel")),
+                      [info.get(k) for k in ("latitude", "longitude", "timezone")], se.get("h5_multilevel"), *([_code("night")] if NIGHT.wanted(d) else [])),
         "pictures": _fp(_code("render"), _files(os.path.join(vis, "meshes.pkl"), os.path.join(vis, "materials.json")),
                         _coarse(_gp_center(out))),
     }
@@ -297,9 +297,11 @@ def run(pr, steps=None, log=print, cancel=None, out_dir=None, project_id=None, f
                         shutil.copyfile(os.path.join(dst, f), os.path.join(pc, f))
                 fps["pictures"] = fingerprints(pr, out)["pictures"]
                 ui.own_art(pr, dst, log=log)             # the user's own logos / menu picture over the drawn ones
+                state["ui_night"] = NIGHT.second(dst, pr.d, u["length_mi"], log=log) if NIGHT.mode(pr.d) == "both" else None
                 res[s] = dict(id=u["id"], bundle=u["bundle"])
             elif s == "mod":
-                r = modfolder.build(pr, state["sab"], state["ui"], version, DN.get(did)["display"], out_dir, project_id=project_id, log=log)
+                r = modfolder.build(pr, state["sab"], state["ui"], version, DN.get(did)["display"], out_dir, project_id=project_id, log=log,
+                                    night_dir=state.get("ui_night"))
                 state["mod"], state["zip"] = r["zip"], r["zip"]
                 res[s] = r
         state.setdefault("times", {})[s] = round(time.time() - t0, 1)

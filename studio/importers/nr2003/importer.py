@@ -21,6 +21,7 @@ from . import ini as INI
 from .dat import DatArchive
 from .lp import read_lp
 from .mip import read_mip, has_alpha, alpha_mode
+from .skyline import cut_sky
 
 # NR2003 surface names (descriptors.SURFACE_NAMES values, lower case) -> project surface keys
 SURFACE_MAP = [
@@ -84,6 +85,51 @@ def face_up(pos, idx):
     return np.where((ny < 0)[:, None], idx[:, [0, 2, 1]], idx)
 
 
+CUTOUT = re.compile(r"people|crowd|person|spectator|(?<![a-z])fans?(?![a-z])|flagger|tree|bush|shrub", re.I)
+
+
+def plane_grass(d):
+    """the picture most of the track's own grass strips use, for the ground plane of a track whose grass has another name than usual
+    (St. Petersburg: dgrass.mip; the plane was a plain light board, 3 km2 of it)"""
+    c = collections.Counter()
+    for o in d["objects"]:
+        me = d["meshes"][o["mesh"]]
+        if o.get("physics") == "GRASS" and (d["materials"].get(me.get("material")) or {}).get("texture"):
+            c[me["material"]] += me.get("tris", 1)
+    return c.most_common(1)[0][0] if c else None
+
+
+def hide_flat_people(d, missing):
+    """A cut-out without its picture is a plain grey board where a crowd should stand (Homestead night: people_pit01.mip, 829 m2).
+    Not drawn then. Anything a car can hit stays. -> how many"""
+    gone = {k.lower() for k in missing if CUTOUT.search(os.path.basename(k.replace("\\", "/")))}
+    n = 0
+    for o in d["objects"]:
+        if o.get("render", True) and not o.get("physics") and (d["meshes"][o["mesh"]].get("material") or "") in gone:
+            o["render"] = False
+            n += 1
+    return n
+
+
+def own_horizon(d, missing):
+    """The scenery all round the track whose pictures only NR2003 itself has (Selinsgrove, Nogaro, the Rio oval: kilometres of plain grey):
+    its ground gets the track's own grass, its upright panels are not drawn, so the sky is seen there. -> (ground pieces, panels)"""
+    gone, grass, n, up = {k.lower() for k in missing}, plane_grass(d), 0, 0
+    for o in d["objects"]:
+        me = d["meshes"][o["mesh"]]
+        m = me.get("material") or ""
+        if not o.get("render", True) or o.get("physics") or m.lower() not in gone or not re.match(r"horiz", o.get("name") or "", re.I):
+            continue
+        if re.search(r"ground|grass|dirt|field", os.path.basename(m.replace("\\", "/")), re.I):
+            if grass:
+                me["material"] = grass
+                n += 1
+        else:
+            o["render"] = False
+            up += 1
+    return n, up
+
+
 def surface_key(name):
     n = (name or "").lower()
     for pat, key in SURFACE_MAP:
@@ -97,8 +143,19 @@ class SharedObjects:
     any .dat in the NR2003 game folder (setting nr2003_game_dir), and in sibling track folders."""
 
     def __init__(self, game_dir, track_folder, log):
-        self.loose, self.dats = {}, []
-        roots = [r for r in (game_dir,) if r and os.path.isdir(r)]
+        self.loose, self.dats, self.mips = {}, [], {}
+        # a download may bring NR2003's own shared files along, in a "shared" folder beside the track (Road America 2011: the dark asphalt
+        # of its run-offs). Only that folder: another track's pictures have the same names
+        near = [os.path.join(os.path.dirname(track_folder), f) for f in (os.listdir(os.path.dirname(track_folder)) if os.path.isdir(os.path.dirname(track_folder)) else [])
+                if f.lower() == "shared"]
+        for r in near + ([os.path.join(game_dir, "shared")] if game_dir else []):
+            for dp, _, fns in os.walk(r):
+                for f in fns:
+                    if f.lower().endswith(".mip"):
+                        k = os.path.relpath(os.path.join(dp, f), r).replace("/", "\\").lower()
+                        self.mips.setdefault(k, os.path.join(dp, f))
+                        self.mips.setdefault(f.lower(), os.path.join(dp, f))
+        roots = [r for r in [*near, game_dir] if r and os.path.isdir(r)]
         for r in roots:
             for dp, dn, fns in os.walk(r):
                 if dp[len(r):].count(os.sep) > 3:
@@ -127,6 +184,12 @@ class SharedObjects:
             if a is not None and k in a.entries:
                 return ("dat", a)
         return None
+
+    def picture(self, name):
+        """A shared texture's bytes, or None"""
+        k = name.replace("/", "\\").lower()
+        p = self.mips.get(k) or self.mips.get(k.rsplit("\\", 1)[-1])
+        return open(p, "rb").read() if p else None
 
     def has(self, name):
         return self._find(name) is not None
@@ -218,6 +281,15 @@ def find_dat(folder):
 # (Pyongyang's comment), 5 = road course. Ovals under 0.8 mi are "short" whatever the number says.
 KIND = {0: "short", 1: "oval", 2: "oval", 3: "oval", 4: "superspeedway", 5: "road"}
 SKY = re.compile(r"(^|[_\-])n?sky|^sky|cloud", re.I)
+SUITE = re.compile(r"sky[_\-]?(box|deck|suite|lounge|club|view|walk|bridge)", re.I)      # buildings: a skybox is a luxury suite at a race track
+
+
+def sky_picture(name, pos=None):
+    """Is this the picture of a sky dome or cloud layer? Something small called skybox or skydeck is a building."""
+    name = os.path.basename((name or "").replace("\\", "/"))
+    if not SKY.search(name):
+        return False
+    return not SUITE.search(name) or (pos is not None and len(pos) > 0 and float(np.ptp(np.asarray(pos, float)[:, :2], axis=0).max()) > 600.0)
 MIN_STALLS = 40          # stalls NASCAR 26 needs for a full field (COTA's events run 40)
 RACING = (1, 5)          # F_Section.surface codes of the racing surface (asphalt, asphalt.mip)
 
@@ -586,9 +658,11 @@ def import_nr2003(store, folder, pid=None, log=print):
 
     # ---------------------------------------------------------------- textures
     tex_alpha = {}
+    skies = []                                       # backdrop pictures whose painted sky was cut away
     missing_tex = collections.Counter()
+    shared = SharedObjects(paths.get("nr2003_game_dir"), folder, log)
 
-    def texture(mipname):
+    def texture(mipname, backdrop=False):
         if not mipname:
             return None
         key = mipname.lower()
@@ -596,32 +670,47 @@ def import_nr2003(store, folder, pid=None, log=print):
             return tex_alpha[key][0]
         rel = None
         stored = arc.find(mipname)
-        if stored is None:
+        raw = shared.picture(mipname) if stored is None else None
+        if stored is None and raw is None:
             missing_tex[mipname] += 1
         else:
             try:
-                mp = read_mip(arc.read(stored))
+                mp = read_mip(arc.read(stored) if raw is None else raw)
                 if mp.get("extra_levels"):
                     log(f"  texture {mipname}: {mp['width']} x {mp['height']} as its header says; {mp['extra_levels']} larger "
                         "level(s) after it are an older picture and are not used")
                 from PIL import Image
                 rel = "textures/" + re.sub(r"[^A-Za-z0-9_.-]", "_", os.path.splitext(mipname)[0]) + ".png"
-                Image.fromarray(bleed(mp["rgba"])).save(pr.tex_path(rel), "PNG", compress_level=3)
-                tex_alpha[key] = (rel, alpha_mode(mipname, mp["rgba"]))
+                mode = alpha_mode(mipname, mp["rgba"])
+                cut = cut_sky(mp["rgba"]) if backdrop and mode == "opaque" else None
+                Image.fromarray(bleed(mp["rgba"] if cut is None else cut)).save(pr.tex_path(rel), "PNG", compress_level=3)
+                if cut is not None:
+                    mode = "cutout"
+                    skies.append(mipname)
+                tex_alpha[key] = (rel, mode)
                 return rel
             except Exception as e:
                 log(f"  texture {mipname}: {e}")
         tex_alpha[key] = (None, "opaque")
         return None
 
-    def is_sky(mipname):
-        """Sky dome / cloud layers (NR2003's shared sky textures, usually not in the track's files)."""
-        return bool(mipname) and bool(SKY.search(os.path.basename(mipname.replace("\\", "/"))))
+    def plain(colour):
+        """A face with a colour of its own instead of a picture (the concrete of Montmelo's grandstands) -> its material's name"""
+        rgb = [int(np.clip(round(x * 32) * 8, 0, 255)) for x in colour]
+        name = "plain_%02x%02x%02x" % tuple(rgb)
+        if name not in d["materials"]:
+            from PIL import Image
+            rel = f"textures/{name}.png"
+            Image.new("RGB", (8, 8), tuple(rgb)).save(pr.tex_path(rel), "PNG")
+            d["materials"][name] = {"texture": rel, "alpha": "opaque", "shader": "ksPerPixel"}
+        return name
 
-    def material_for(mipname, kind_hint=None, ground=None):
+    def material_for(mipname, kind_hint=None, ground=None, colour=None, backdrop=False):
+        if not mipname and colour is not None:
+            return plain(colour)
         mname = (mipname or "untextured").lower()
         if mname not in d["materials"]:
-            rel = texture(mipname)
+            rel = texture(mipname, backdrop)
             mode = tex_alpha.get(mname, (None, "opaque"))[1] if rel else "opaque"
             alpha = {"glow": "blend"}.get(mode, mode)
             d["materials"][mname] = {"texture": rel, "alpha": alpha, "shader": "ksPerPixelAT" if alpha == "cutout" else "ksPerPixel",
@@ -652,7 +741,7 @@ def import_nr2003(store, folder, pid=None, log=print):
     strip_keys = classify(cl, line_lp, log)
     if getattr(cl, "unpaved", False):
         info["surface"] = "dirt"
-        log("dirt track: it races in Heat 5's Dirt series (Track details > Racing surface)")
+        log("dirt track: it races with Heat 5's dirt physics (Track details > Racing surface)")
     n_surf = 0
     for k, s in enumerate(ptf.get("surfaces", [])):
         pos = nr_to_ac(s["positions"])
@@ -684,15 +773,14 @@ def import_nr2003(store, folder, pid=None, log=print):
     # ---------------------------------------------------------------- trackside objects (.3do), instanced
     meshes_of = {}
     n_tso = 0
-    shared = SharedObjects(paths.get("nr2003_game_dir"), folder, log)
     skipped = collections.Counter()
-    moving = collections.Counter()
+    moving, broken = collections.Counter(), collections.Counter()
     for t in ptf.get("tsos", []):
         fn = t.get("file") or t.get("name")
         if t.get("path"):                 # flies / drives along a .pth path (helicopter, blimp, plane): no fixed place
             moving[fn] += 1
             continue
-        if fn and SKY.search(os.path.basename(fn)):
+        if fn and SKY.search(os.path.basename(fn)) and not SUITE.search(os.path.basename(fn)):
             continue
         in_track = bool(fn) and arc.has(fn)
         if not fn or (not in_track and not shared.has(fn)):
@@ -715,17 +803,20 @@ def import_nr2003(store, folder, pid=None, log=print):
             for j, mpart in enumerate(parts):
                 if not len(mpart.get("indices", [])) or not mpart.get("default", True):
                     continue           # other LODs / switch states (night, pre-race, damage...)
-                if is_sky(mpart.get("texture")):
+                if sky_picture(mpart.get("texture"), mpart.get("positions")):
                     continue
                 pos = nr_to_ac(mpart["positions"])
                 idx = np.asarray(mpart["indices"], np.uint32).reshape(-1, 3)
-                mat = material_for(mpart.get("texture"))
+                mat = material_for(mpart.get("texture"), colour=mpart.get("colour"))
                 lst.append((add_mesh(pos, idx, None if mpart.get("normals") is None else nr_to_ac(mpart["normals"]), mpart.get("uvs"), mat),
                             mpart.get("name") or f"part{j}"))
             meshes_of[key] = lst
         M = np.eye(4)
         M[:3, :3] = np.asarray(t.get("matrix", np.eye(3)), np.float64) * float(t.get("scale", 1.0))
         M[:3, 3] = np.asarray(t["position"], np.float64)
+        if not np.isfinite(M).all() or np.abs(M).max() > 2e5:                      # Nelson Ledges: a tree 3.5e31 m up
+            broken[fn] += 1
+            continue
         # NR2003 (x, y, z_up) world matrix -> AC frame: A = C M C^-1, C = (x, z, -y)
         C = np.array([[1, 0, 0, 0], [0, 0, 1, 0], [0, -1, 0, 0], [0, 0, 0, 1]], np.float64)
         A = C @ M @ np.linalg.inv(C)
@@ -740,7 +831,7 @@ def import_nr2003(store, folder, pid=None, log=print):
     lo_, hi_ = allp.min(0) - 400.0, allp.max(0) + 400.0
     zmin = min(float(np.asarray(s_["positions"])[:, 2].min()) for s_ in ptf.get("surfaces", [])) - 0.08
     gt = next((arc.find(c) for c in ("grass.mip", "trackmat\\grass.mip", "grass_01.mip", "grass_02.mip", "ground_n2k3.mip")
-               if arc.find(c)), None)
+               if arc.find(c)), None) or plane_grass(d)
     nx, ny = 16, 16
     xs, ys = np.linspace(lo_[0], hi_[0], nx + 1), np.linspace(lo_[1], hi_[1], ny + 1)
     X, Y = np.meshgrid(xs, ys)
@@ -755,17 +846,21 @@ def import_nr2003(store, folder, pid=None, log=print):
         try:
             # Heat 5 has its own sky; a dome also hides the track in the editor
             hz_parts = [(j, m_) for j, m_ in enumerate(DS.load_3do(arc.read(hz)))
-                        if not is_sky(m_.get("texture")) and len(m_.get("indices", [])) and m_.get("default", True)]
+                        if not sky_picture(m_.get("texture"), m_.get("positions")) and len(m_.get("indices", [])) and m_.get("default", True)]
             drop = horizon_drop([(m_["positions"], m_["indices"]) for _, m_ in hz_parts],
                                 np.concatenate([np.asarray(s_["positions"]) for s_ in ptf.get("surfaces", [])]))
             if drop:
                 log(f"  horizon: its ground lies over the track (NR2003 draws it behind everything): lowered by {drop:.1f} m")
             for j, mpart in hz_parts:
                 pos = nr_to_ac(np.asarray(mpart["positions"], float) - [0.0, 0.0, drop])
-                mid = add_mesh(pos, np.asarray(mpart["indices"], np.uint32).reshape(-1, 3), None, mpart.get("uvs"), material_for(mpart.get("texture")))
+                mid = add_mesh(pos, np.asarray(mpart["indices"], np.uint32).reshape(-1, 3), None, mpart.get("uvs"), material_for(mpart.get("texture"), colour=mpart.get("colour"), backdrop=float(np.ptp(pos[:, 1])) > 3.0))
                 add_obj(f"horizon {j}", mid, "horizon", render=True)
+            if skies:
+                log(f"  horizon: {len(skies)} pictures have a sky painted on them: cut away above the skyline, Heat 5's own sky is seen there")
         except Exception as e:
             log(f"  horizon: {e}")
+    if broken:
+        log(f"  {sum(broken.values())} placement(s) left out, their position is a broken number in the track file: {dict(broken)}")
     log(f"trackside objects: {n_tso} placements of {len(meshes_of)} models" + (f"; missing models: {dict(skipped)}" if skipped else ""))
     if skipped:
         top = ", ".join(f"{k} x{v}" for k, v in skipped.most_common(6))
@@ -779,6 +874,12 @@ def import_nr2003(store, folder, pid=None, log=print):
                       "text": f"{sum(moving.values())} moving objects were left out ({', '.join(sorted(moving))}): they fly or drive "
                               "along a path in NR2003 and have no fixed place."})
     if missing_tex:
+        n, up = own_horizon(d, missing_tex)
+        if n or up:
+            log(f"horizon: its pictures are NR2003's own and not in the download: {n} pieces of ground got the track's grass, {up} upright panels are not drawn")
+        n = hide_flat_people(d, missing_tex)
+        if n:
+            log(f"{n} people, flag and tree cut-outs are not drawn: their pictures are not in this track's files")
         top = ", ".join(sorted(missing_tex)[:6])
         notes.append({"level": "info", "key": "textures",
                       "text": f"{len(missing_tex)} textures are not in this track's files ({top}{', ...' if len(missing_tex) > 6 else ''}): "

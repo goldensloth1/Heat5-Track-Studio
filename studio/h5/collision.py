@@ -221,7 +221,8 @@ def build(pr, out_dir, log=print):
         high = walls.high_steps(np.concatenate(sides), np.concatenate(ground) if ground else None, log)
         if len(high):
             sets["wall"].append(high)
-    _clear_overhead(pr, sets, y_off, log)
+    levels = [] if (pr.d.get("settings") or {}).get("bridge") != "open" else None      # "open" = the gap of 1.0.13 and before
+    _clear_overhead(pr, sets, y_off, log, levels)
     add = np.zeros((0, 3, 3))
     if bars:
         lane, stalls = (((pr.d.get("pit") or {}).get(k)) or [] for k in ("lane", "stalls"))
@@ -250,19 +251,27 @@ def build(pr, out_dir, log=print):
             add = np.concatenate([add, more])
         if len(add):
             W = np.concatenate([W, walls.not_loose(add, line, log)])
-        sets["wall"] = [walls.clean(W, log)]           # both sides, no flat tops
+        sets["wall"] = [walls.clean(walls.joints(W, ways, log), log)]           # both sides, no flat tops, no ends inside a wall
         if len(lane) > 3:
             sets["wall"] = [walls.open_lane(sets["wall"][0], to_h5(np.asarray(lane, np.float64), y_off), log)]
         pit = pr.d.get("pit") or (pr.d.get("track") or {}).get("pit") or {}
         if len(pit.get("lane") or []) > 3 and len(pit.get("stalls") or []) > 3:
             sets["wall"] = [walls.open_pit_counter(sets["wall"][0], to_h5(np.asarray(pit["lane"], np.float64), y_off),
                                                    to_h5(np.asarray([s["p"] for s in pit["stalls"]], np.float64), y_off), log)]
+    if sets["wall"]:
+        from . import slots
+        lane = ((pr.d.get("pit") or {}).get("lane")) or []
+        W = np.concatenate(sets["wall"])
+        sets["wall"].append(slots.faces(W, line, log))
+        if len(lane) > 3:
+            sets["wall"].append(slots.faces(np.concatenate(sets["wall"]), to_h5(np.asarray(lane, np.float64)[:, :3], y_off), log, closed=False))
     from . import seal
     have = [np.concatenate(sets[k]) for k in GROUND_SETS if sets[k]]
     lane = ((pr.d.get("pit") or {}).get("lane")) or []
     ways = np.concatenate([line, to_h5(np.asarray(lane, np.float64), y_off)]) if len(lane) > 3 else line
     if have:
         sets["apron"].append(seal.strips(np.concatenate(have), ways, log))
+        sets["grass"].append(seal.strips(np.concatenate(have + [sets["apron"][-1]]), ways, log, ledge=True))
     out = {}
     for k, lst in sets.items():
         P = np.concatenate([x for x in lst if len(x)]) if any(len(x) for x in lst) else np.zeros((0, 3, 3))
@@ -284,7 +293,7 @@ def build(pr, out_dir, log=print):
         out["plane_t"] = out["plane_t"][:, [0, 2, 1]]
     os.makedirs(out_dir, exist_ok=True)
     np.savez_compressed(os.path.join(out_dir, "collision.npz"), **out)
-    meta = dict(y_off=y_off, terrain_fill_tris=int(n_fill), catch_plane_y=round(ymin, 2), stray=stray)
+    meta = dict(y_off=y_off, terrain_fill_tris=int(n_fill), catch_plane_y=round(ymin, 2), stray=stray, levels=levels or [])
     json.dump(meta, open(os.path.join(out_dir, "collision.json"), "w"), indent=1)
     log(f"  y offset {y_off:+.1f} m, visual-terrain grass {n_fill} tris, catch plane y {ymin:.1f}")
     return meta
@@ -625,7 +634,7 @@ def _near_pieces(P, tree, reach, most=6.0):
     return P
 
 
-def _clear_overhead(pr, sets, y_off, log=print):
+def _clear_overhead(pr, sets, y_off, log=print, levels=None):
     """Takes out collision over the drivable road (road / kerbs / apron under it): ground pieces >= OVER_GAP above it (bridge decks,
     roofs, banners marked as ground) and wall pieces that don't come down to within WALL_CLEAR of it (banners, gantries, bridge
     beams, overhanging walls). Only near the racing line / pit lane. A road piece the racing line itself runs on is kept,
@@ -645,6 +654,8 @@ def _clear_overhead(pr, sets, y_off, log=print):
     multi = bool((pr.d.get("settings") or {}).get("h5_multilevel"))
     from .walls import _split
     removed, kept_cross, gap_cross, cut = {}, 0, 0, 0
+    two = levels is not None                                  # both roads of a crossing stay; our plugin tells the game which one a car is on
+    crossing, raised = [], []
     whole = []
 
     def beneath(c):
@@ -682,7 +693,16 @@ def _clear_overhead(pr, sets, y_off, log=print):
         mid = t.mean(0)
         return np.r_[mid[None], mid + (q - mid) * 0.98]
 
-    for k in list(sets):
+    def on_deck(t):
+        """does this triangle belong to the upper road of a crossing found so far (its verge, its rails)?"""
+        if not (two and crossing):
+            return False
+        X = np.asarray(crossing)
+        low = t[t[:, 1].argmin()]
+        near = np.hypot(X[:, 0] - low[0], X[:, 2] - low[2]) < 12.0
+        return bool(near.any()) and bool((np.abs(X[near, 1] - low[1]) < 1.2).any())
+
+    for k in sorted(sets, key=lambda s: s not in ("road", "berm", "apron")):      # the roads first: they say where a crossing is
         if not sets[k]:
             continue
         P = np.concatenate(sets[k])
@@ -700,7 +720,7 @@ def _clear_overhead(pr, sets, y_off, log=print):
             if k == "wall":
                 lo = float(P[i, :, 1].min())
                 h = g.height(c[i, 0], c[i, 2], lo - WALL_CLEAR - 3.0)
-                if h is None or lo - h < WALL_CLEAR:
+                if h is None or lo - h < WALL_CLEAR or on_deck(P[i]):
                     continue
                 n = np.cross(P[i, 1] - P[i, 0], P[i, 2] - P[i, 0])
                 n /= max(np.linalg.norm(n), 1e-9)
@@ -714,7 +734,9 @@ def _clear_overhead(pr, sets, y_off, log=print):
             else:
                 at = spots(P[i])
                 over = [q for q in at if under(q) is not None]
-                if not over:
+                if two:
+                    raised += over
+                if not over or on_deck(P[i]):
                     continue
                 level = lambda: any(abs(L[q, 1] - P[i, :, 1].mean()) < 2.0 for q in tree.query_ball_point(c[i][[0, 2]], 30.0))
                 if k in ("grass", "sand") and len(over) < 0.5 * len(at) and level():
@@ -729,7 +751,9 @@ def _clear_overhead(pr, sets, y_off, log=print):
                 # nearer one)
                 if k in ("road", "berm", "apron"):
                     near = [(o, q) for o in over for q in tree.query_ball_point(o[[0, 2]], 10.0)]
-                    if any(abs(o[1] - L[q, 1]) < 1.5 for o, q in near):
+                    # any part of the piece, not just the part with something below it: banking in pieces 13 m wide has its high edge 2 m
+                    # over the line (Mosport's oval lost one at the inside of a corner: a hole in the road, 38 of 40 cars stood there)
+                    if any(abs(o[1] - L[q, 1]) < 1.5 for o in at for q in tree.query_ball_point(o[[0, 2]], 10.0)):
                         # the line runs up here: a road over a road. Heat 5 finds the ground from above, on one level: with the deck
                         # in, every car on the road below loses the ground under the bridge (Monza 1966 with the deck kept: 26 of 40
                         # cars stopped there on lap 1; with the gap: none, the banking is crossed at speed). So where the lap itself
@@ -737,7 +761,10 @@ def _clear_overhead(pr, sets, y_off, log=print):
                         # "below" = that pass has road over it. A pit lane or another leg of the lap beside a retaining wall, with
                         # the upper road's edge a hand's breadth over the lower ground, is no crossover: the road stays whole
                         below = any(L[q, 1] < o[1] - CROSS_GAP and np.hypot(*(L[q, [0, 2]] - o[[0, 2]])) < 8.0 and roofed(q) for o, q in near)
-                        if below and not multi:
+                        if below and two:
+                            gap_cross += 1
+                            crossing += [o for o in over if any(abs(o[1] - L[q, 1]) < 1.5 for q in tree.query_ball_point(o[[0, 2]], 14.0))]
+                        elif below and not multi:
                             gap_cross += 1
                             drop[i] = True
                         elif not multi:
@@ -752,7 +779,18 @@ def _clear_overhead(pr, sets, y_off, log=print):
     if removed:
         log("  over the road (bridges, banners, gantries): took out " + ", ".join(f"{v} {k}" for k, v in removed.items())
             + " collision triangles, so cars can't be thrown up or flipped there")
-    if gap_cross:
+    if two and crossing:
+        X = np.asarray(crossing)
+        U = np.asarray(raised)
+        while len(X):
+            # as far as anything drivable lies over the road below, and a car's length: the game samples the heights across the whole road,
+            # also beside the lane (Suzuka's roads cross at an angle: with 14 m a corner of the deck stayed outside, 39 of 40 cars thrown)
+            d = np.hypot(U[:, 0] - X[0, 0], U[:, 2] - X[0, 2])
+            r = float(np.clip(d[d < 40.0].max() + 8.0, 20.0, 45.0))
+            levels.append([round(float(X[0, 0]), 1), round(float(X[0, 2]), 1), round(r, 1)])
+            X = X[np.hypot(X[:, 0] - X[0, 0], X[:, 2] - X[0, 2]) > 8.0]
+        log(f"  the lap crosses over itself: both roads are kept ({len(levels)} places), and the mod tells Heat 5 which of the two a car is on")
+    elif gap_cross:
         log(f"  WARNING: the lap crosses over itself. Heat 5 drives on one level only, so the bridge is open beside the upper racing line "
             f"where the road below passes ({gap_cross} triangles): a car off the line up there, or a slow or spun one, can drop to the "
             "lower road")

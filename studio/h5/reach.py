@@ -47,6 +47,8 @@ class Walls:
             left, cell = left[~fits], cell * self.GROW
         self.t = np.concatenate([g[3] for g in self.grids])
 
+    PAIRS = 2_000_000                                                    # ray - triangle pairs looked at in one go (about 0.5 GB)
+
     def first(self, O, D, reach):
         """distance along each ray (O + s D, D of length 1) to the first wall, inf when there is none within reach"""
         best = np.full(len(O), np.inf)
@@ -58,23 +60,31 @@ class Walls:
                 i, k = i[ok], (c[:, 1] * w + c[:, 0])[ok]
                 a = np.searchsorted(key, k, "left")
                 m = np.searchsorted(key, k, "right") - a
-                if not m.sum():
-                    continue
-                r = np.repeat(np.arange(len(i)), m)
-                t = tris[a[r] + np.arange(m.sum()) - np.repeat(np.cumsum(m) - m, m)]
-                r = i[r]
-                n, P = self.n[t], self.P[t]
-                dn = np.einsum("ij,ij->i", n, D[r])
-                with np.errstate(divide="ignore", invalid="ignore"):
-                    s = np.einsum("ij,ij->i", n, P[:, 0] - O[r]) / dn
-                g = np.where((np.abs(dn) > 1e-3) & (s >= 0) & (s <= reach) & (s < best[r]))[0]
-                q = O[r[g]] + D[r[g]] * s[g, None]
-                inside = np.ones(len(g), bool)
-                for x, y in ((0, 1), (1, 2), (2, 0)):
-                    e = P[g, y] - P[g, x]
-                    inside &= np.einsum("ij,ij->i", np.cross(e, q - P[g, x]), n[g]) >= -0.01 * np.linalg.norm(e, axis=1)
-                np.minimum.at(best, r[g[inside]], s[g[inside]])
+                some = m > 0
+                i, a, m = i[some], a[some], m[some]
+                # in parts: a million rays through a dense fence met 45 million triangles in one step (Sochi: 3 GB for one array)
+                part = (np.cumsum(m) - m) // self.PAIRS
+                for x in np.split(np.arange(len(m)), np.flatnonzero(np.diff(part)) + 1):
+                    if len(x):
+                        self._nearest(O, D, reach, best, i[x], a[x], m[x], tris)
         return best
+
+    def _nearest(self, O, D, reach, best, i, a, m, tris):
+        """best[i] = the nearest hit of ray i among its triangles tris[a : a + m]"""
+        r = np.repeat(np.arange(len(i)), m)
+        t = tris[a[r] + np.arange(m.sum()) - np.repeat(np.cumsum(m) - m, m)]
+        r = i[r]
+        n, P = self.n[t], self.P[t]
+        dn = np.einsum("ij,ij->i", n, D[r])
+        with np.errstate(divide="ignore", invalid="ignore"):
+            s = np.einsum("ij,ij->i", n, P[:, 0] - O[r]) / dn
+        g = np.where((np.abs(dn) > 1e-3) & (s >= 0) & (s <= reach) & (s < best[r]))[0]
+        q = O[r[g]] + D[r[g]] * s[g, None]
+        inside = np.ones(len(g), bool)
+        for x, y in ((0, 1), (1, 2), (2, 0)):
+            e = P[g, y] - P[g, x]
+            inside &= np.einsum("ij,ij->i", np.cross(e, q - P[g, x]), n[g]) >= -0.01 * np.linalg.norm(e, axis=1)
+        np.minimum.at(best, r[g[inside]], s[g[inside]])
 
 
 OUT = (0.0, 1.0, 2.0, 3.0, 4.5, 6.0, 8.0, 11.0, 15.0, 20.0, 25.0)       # the rays follow the ground from one of these to the next

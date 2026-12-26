@@ -26,6 +26,7 @@ import numpy as np
 from ..core import fsutil
 from . import catalog as CAT
 from . import dirt as DIRT
+from . import night as NIGHT
 from .common import Ground, XF_TYPES, dds_read, q2m, q4, qconj, qmul, qrot, qyaw, v3
 
 
@@ -364,7 +365,7 @@ def build(pr, did, out_dir, bundle_name, log=print, multilevel=False):
         spec = "_SPECGLOSSMAP" in kws
         matt = spec and m.get("matt")
         d = copy.deepcopy(TPL[tpl])
-        d["m_Name"] = PREFIX + m["name"].split("::")[-1][:50]
+        d["m_Name"] = PREFIX + m["name"].split("::")[-1][:50] + (NIGHT.GLOW if m.get("night_glow") else "")
         use_detail = "_DETAIL_MULX2" in kws
         tx = {k: None for k, _ in d["m_SavedProperties"]["m_TexEnvs"]}
         tx.update(_MainTex=m["main"], _BumpMap=m["normal"] if "_NORMALMAP" in kws else None, _MetallicGlossMap=m["ms"], _SpecGlossMap=(m["black"] if matt else m["ms"]) if spec else None,
@@ -521,7 +522,11 @@ def build(pr, did, out_dir, bundle_name, log=print, multilevel=False):
         say(f"merged art meshes to {len(art)} (cap {cap} verts) for {len(free_gos)} free objects")
     if len(free_gos) < len(art) + (1 if multilevel else 0):
         raise BuildError(f"not enough free render objects in the base ({len(free_gos)} for {len(art)} meshes)")
-    n_mesh_clone = 0
+    n_mesh_clone = n_lit = 0
+    near = None
+    if NIGHT.wanted(pr.d):
+        from scipy.spatial import cKDTree
+        near = cKDTree(np.concatenate([np.asarray(gp[k], float).reshape(-1, 3) for k in ("center", "pit") if gp.get(k)])[:, [0, 2]])
     for m, gid in zip(art, free_gos):
         o = next(it_m, None)
         base = None
@@ -543,7 +548,12 @@ def build(pr, did, out_dir, bundle_name, log=print, multilevel=False):
         d["m_LightmapIndex"] = 65535
         rn.save_typetree(d)
         set_go(gid, m_Name=PREFIX + m["name"], m_IsActive=True)
+        if near is not None and NIGHT.lit(m["pos"], near):
+            set_go(gid, m_Layer=NIGHT.LAYER)
+            n_lit += 1
         to_root(gid)
+    if near is not None:
+        say(f"night: {n_lit} of {len(art)} meshes stand where the track's lights reach")
     say(f"art: {len(art)} meshes on free objects (mesh objects cloned {n_mesh_clone})")
     if multilevel:
         mk = free_gos[len(art)]
@@ -717,19 +727,21 @@ def build(pr, did, out_dir, bundle_name, log=print, multilevel=False):
         pts = gp["center"] if row["name"] == "Centerline" else gp["pit"]
         d["m_p"] = [v3(to_local(row, p)) for p in pts]
         o.save_typetree(d)
+        if row["name"] == "PitLine1" and gp.get("dirt"):       # no stops on dirt: the game's own dirt tracks have no pit line at all, and
+            set_go(d["m_GameObject"]["m_PathID"], m_Name="PitLine1_NoStopsOnDirt")      # with one the stock cars drove in and stood there
     dirt = gp.get("dirt")
     if dirt:                                           # the game's tables, cars' chassis and AI lap for a dirt race
         o = mb_by_class["MGIProviderManager"][0]
         d = o.read_typetree()
         d["m_trackname"], d["m_dirt_chassisname"] = dirt["table"], dirt["chassis"]
-        d["m_chassisname"] = DIRT.TRUCK[1] if dirt["truck"] else ""
+        d["m_chassisname"] = DIRT.TRUCK[1]                   # what every series but Dirt drives here
         o.save_typetree(d)
-        say(f"dirt track: Heat 5's {dirt['table']} tables, {dirt['chassis']} chassis" + (", trucks too" if dirt["truck"] else ""))
+        say(f"dirt track: Heat 5's {dirt['table']} tables, {dirt['chassis']} chassis; Cup, Xfinity and Trucks on its dirt truck")
     for o in mb_by_class["MGIGhostData"]:
         d = o.read_typetree()
         row = stock[d["m_GameObject"]["m_PathID"]]
-        g = gp["ghost"][{0: "Cup", 1: "Xfinity", 2: "Truck"}[d["m_league"]]]
-        if dirt and d["m_league"] == 0:
+        g = gp["ghost"][({0: "Truck", 1: "Cup", 2: "Truck"} if dirt else {0: "Cup", 1: "Xfinity", 2: "Truck"})[d["m_league"]]]
+        if dirt and d["m_league"] == 1:                # "Cup" is the late models' lap there; Xfinity finds the Cup's by itself
             d["m_league"] = DIRT.LEAGUE
         d["m_p"] = [dict(p=v3(to_local(row, p)), v=v3(dir_local(row, vv) / np.array(row["scale"], np.float64))) for p, vv in zip(g["p"], g["v"])]
         d["m_laptime"] = g["laptime"]

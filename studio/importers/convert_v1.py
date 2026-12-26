@@ -26,7 +26,8 @@ NR_GROUP_CATEGORY = {"track surface": "surface", "walls": "wall", "ground": "ter
 
 # name keywords -> category (first match wins; checked on the object name, then its group / model name)
 CATEGORY_WORDS = [
-    ("sky", r"sky|cloud|horizon|skybox"),
+    ("building", r"sky_?(box|deck|suite|lounge|club|view|walk|bridge)"),                             # luxury suites
+    ("sky", r"sky|cloud|horizon"),
     ("vegetation", r"tree|bush|hedge|veg|forest|plant|palm|pine|shrub|foliage|leaf|leaves|grass_?tuft"),
     ("grandstand", r"grandstand|grand|g_?stand|bleacher|tribune|stand(s)?\b|seats?|crowd|spectator"),
     ("fence", r"fence|catch|mesh_?fence|netting|chainlink|safety_?net"),
@@ -86,7 +87,7 @@ def convert(v1_folder, store, kind=None, log=print):
                     report["missing_textures"].append(rel)
             tex = tex_ref[rel]
         name = key.split("::", 1)[-1] if "::" in key else os.path.splitext(key.replace("\\", "/").split("/")[-1])[0]
-        src = m.get("source") or ({"kind": "mip", "ref": key} if kind == "nr2003" and key != "untextured" else None)
+        src = m.get("source") or ({"kind": "mip", "ref": key} if kind == "nr2003" and key != "untextured" and not key.startswith("plain_") else None)
         mm = S.material(mid, name, blend=m.get("alpha") or "opaque", shader=m.get("shader"),
                         tex={"diffuse": tex}, ground=m.get("ground"), glow=bool(m.get("glow")), src=src,
                         tags={"v1_key": key, **({"tex_file": os.path.basename(rel)} if rel and tex else {})})

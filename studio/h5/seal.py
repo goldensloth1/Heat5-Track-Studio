@@ -8,6 +8,8 @@ import numpy as np
 NEAR = 14.0                                                                     # m from the racing line / pit lane
 STEP = 0.25                                                                     # m along an edge
 OUT = np.array([0.005, 0.015, 0.03, 0.05, 0.08, 0.12, 0.16, 0.2, 0.25, 0.3, 0.4])    # m beyond it
+# a bank whose side is missing in the source: the ground goes on lower, metres away (Meadowdale: 0.5 to 2.5 m of nothing beside the ramp)
+LEDGE, DROP = np.r_[OUT, np.arange(0.5, 3.01, 0.25)], (0.15, 3.0)
 DY = 0.8                                                                        # m: other ground this much higher / lower is another level
 
 
@@ -89,8 +91,10 @@ class Cover:
         return out
 
 
-def strips(P, ways, log=print):
-    """P (n, 3, 3): every drivable triangle; ways (m, 3): racing line + pit lane -> strip triangles (k, 3, 3), facing up"""
+def strips(P, ways, log=print, ledge=False):
+    """P (n, 3, 3): every drivable triangle; ways (m, 3): racing line + pit lane -> strip triangles (k, 3, 3), facing up.
+    ledge: only wider gaps with lower ground beyond, closed with a slope"""
+    reach, tall = (LEDGE, DROP[1]) if ledge else (OUT, DY)
     from scipy.spatial import cKDTree
     none = np.zeros((0, 3, 3))
     if not len(P) or len(ways) < 4:
@@ -133,14 +137,15 @@ def strips(P, ways, log=print):
         return none
     cov = Cover(P)
     out3 = lambda d, i: X[i] + np.c_[n[e[i], 0] * d, np.zeros(len(i)), n[e[i], 1] * d]
-    i = np.where(np.isnan(cov.near(out3(OUT[0], np.arange(len(X))), DY)))[0]      # nothing right beyond the edge
+    i = np.where(np.isnan(cov.near(out3(reach[0], np.arange(len(X))), tall)))[0]      # nothing right beyond the edge
     wide, high = np.zeros(len(X)), np.zeros(len(X))
-    for d in OUT[1:]:
+    for d in reach[1:]:
         if not len(i):
             break
-        h = cov.near(out3(d, i), DY)
+        h = cov.near(out3(d, i), tall)
         g = ~np.isnan(h)
-        wide[i[g]], high[i[g]] = d, h[g]
+        k = g & (h < X[i, 1] - DROP[0]) if ledge else g                           # ground at the same height: a gap that is meant
+        wide[i[k]], high[i[k]] = d, h[k]
         i = i[~g]
     s = np.where(wide > 0)[0]
     if not len(s):
@@ -148,7 +153,7 @@ def strips(P, ways, log=print):
     count, widest = len(s), wide.max()
     # places next to each other on one edge with the same step: one strip
     dh = high[s] - X[s, 1]
-    g = np.r_[0, np.cumsum((np.diff(e[s]) != 0) | (np.diff(j[s]) != 1) | (np.abs(np.diff(dh)) > 0.02))]
+    g = np.r_[0, np.cumsum((np.diff(e[s]) != 0) | (np.diff(j[s]) != 1) | (np.abs(np.diff(dh)) > (0.15 if ledge else 0.02)))]
     f0 = np.flatnonzero(np.r_[True, np.diff(g) > 0])
     f1 = np.r_[f0[1:], len(s)] - 1
     wide[s[f0]], high[s[f0]] = np.maximum.reduceat(wide[s], f0), X[s[f0], 1] + np.minimum.reduceat(dh, f0)
@@ -162,6 +167,9 @@ def strips(P, ways, log=print):
     S = np.concatenate([np.stack([p, q, q + v], 1), np.stack([p, q + v, p + v], 1)])
     up = np.cross(S[:, 1] - S[:, 0], S[:, 2] - S[:, 0])[:, 1] < 0
     S[up] = S[up][:, [0, 2, 1]]
+    if ledge:
+        log(f"  ground: {count * STEP:.0f} m of open bank edges closed with a slope (up to {widest:.1f} m wide; a car over one fell through)")
+        return S
     log(f"  ground: {count} narrow cracks between its pieces closed (up to {widest * 100:.0f} cm; a wheel over one finds no ground)")
     return S
 

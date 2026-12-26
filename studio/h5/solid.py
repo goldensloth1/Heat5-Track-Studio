@@ -8,12 +8,12 @@ import re
 
 import numpy as np
 
-YES = re.compile(r"barrier|tire|tyre|jersey|armco|guard_?rail|k_?rail|wall|concrete|hay_?bale|grandstand|bleacher|building|garage|fence|"
+YES = re.compile(r"barrier|tire|tyre|jersey|armco|guard_?rail|k_?rail|wall|concrete|hay_?ba|hay_?box|straw_?ba|grandstand|bleacher|building|garage|house|(?<![a-z])(?:shed|hut|cabin|barn|bldg)(?![a-z])|fence|"
                  r"truck|trailer|hauler|bridge|overpass|pagoda|motor_?home|ambulance|school_?bus|"
                  # other makers' languages: rails, walls, tyres and fences in German, French, Italian, Spanish, Portuguese, Dutch
                  r"leit_?planke|vangrail|glissiere|muret|\bmuro|barriera|barrera|barreira|guarda_?rail|guard_?raill|reifen|pneu|gomme|neumatico|"
                  r"mauer|zaun|recinzione|grillage|vallado|tribun[ae]", re.I)
-NO = re.compile(r"mark|track(?!mat)|skid|wire|cable|light|lamp|flag|sign|banner|billboard|tree|bush|shadow|crowd|people|person|crew|car\b|"
+NO = re.compile(r"mark|track(?!mat)|skid|wire|cable|light|lamp|flag|sign(?!_?house)|banner|billboard|tree|bush|shadow|crowd|people|person|crew|car\b|"
                 r"smoke|cone|gate", re.I)
 REACH, OFF_LINE, OFF_PIT, OFF_STALL = 45.0, 5.0, 3.5, 7.0   # m: how far from the line one counts; clear of the line, pit lane, stalls
 TALL, CELL, SLIM, PIECE = 0.55, 0.5, 3.0, 4.0   # m: at least this tall; footprint cells; slim pieces become plain blocks; piece length
