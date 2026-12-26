@@ -46,6 +46,7 @@ class DataError(RuntimeError):
 FLAT_GRIP = 18.0        # m/s2, a Cup car's cornering grip, for the gearing on bases that never leave flat out
 GEAR_VMAX = 1.35        # top-speed cap lifted this much for the gearing estimate (both tracks alike)
 PACE_CLEAR = 3.0         # m from the edge of the AI's lanes to the middle of the standing pace car
+PACE_PASS = 3.0          # m from the pit lane's middle to the standing pace car: cars leaving their stalls drive past it there
 MIN_FIELD = 20           # fewest cars a capped field may have (a pit lane fitting fewer stalls must be lengthened)
 
 # Heat 5's centre line (MGICenterline.CreateLinePoints + physimpl's centre line loader; the 30 base tracks measured 2026-12-23,
@@ -1791,16 +1792,30 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True, step=STEP, pit_apart=Fa
         lat = float((np.array(q) - R[i]) @ Lv[i])
         return abs(np.array(q)[1] - R[i][1]) > 4.0 or (lat - road_l[i] if lat > 0 else -lat - road_r[i]) >= PACE_CLEAR
     if fx.get("pace_stall"):
+        # CMP, 2026-12: it stood 1.3 m from the middle of a pit exit 8 m wide, and everybody who had stopped queued behind it (233 s in the lane)
+        aside = lambda q, sv: float(np.linalg.norm((np.array(q) - at_s(sv)[0])[[0, 2]])) - STALL.SIDE       # the car, not its stall point
+        pass_ = min(PACE_PASS, float(np.median([aside((made.get(round(v, 3)) or make_stall(v))[0]["position"], v) for v in chosen])) - 0.3)
+
         def pace_at(lo, hi, back=False):
+            def fits(x):
+                if tight(x) or not good(x):
+                    return False
+                q = pace_stall(x)["position"]
+                return off_road(q) and (not beside or aside(q, x) >= pass_)
             xs = np.arange(lo, hi, 1.0)
-            return next((float(x) for x in (xs[::-1] if back else xs) if not tight(x) and good(float(x)) and off_road(pace_stall(float(x))["position"])), None)
+            return next((float(x) for x in (xs[::-1] if back else xs) if fits(float(x))), None)
         end_ = s_pl[-1] - 1.0
-        s_pace, n_was = pace_at(chosen[-1] + 15.0, min(chosen[-1] + 80.0, end_)), len(chosen)
-        while s_pace is None and len(chosen) > min(n_was, 40):            # spare stalls make room for it first, then the stretch before the row
-            chosen = chosen[:-1]
-            s_pace = pace_at(chosen[-1] + 8.0, chosen[-1] + 40.0)
-        if s_pace is None:
-            s_pace = pace_at(max(chosen[0] - 60.0, 2.0), chosen[0] - 8.0, back=True)
+        n_was, row = len(chosen), list(chosen)
+        for beside in (True, False):                                 # out of the way of pit road traffic too, else off the road at least
+            chosen = list(row)
+            s_pace = pace_at(chosen[-1] + 15.0, min(chosen[-1] + 80.0, end_))
+            while s_pace is None and len(chosen) > min(n_was, 40):    # spare stalls make room for it first, then the stretch before the row
+                chosen = chosen[:-1]
+                s_pace = pace_at(chosen[-1] + 8.0, chosen[-1] + 40.0)
+            if s_pace is None:
+                s_pace = pace_at(max(chosen[0] - 60.0, 2.0), chosen[0] - 8.0, back=True)
+            if s_pace is not None:
+                break
         while s_pace is None and len(chosen) > MIN_FIELD:
             chosen = chosen[:-1]
             s_pace = pace_at(chosen[-1] + 8.0, chosen[-1] + 40.0)
@@ -1808,7 +1823,7 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True, step=STEP, pit_apart=Fa
             s_pace = min(chosen[-1] + 15.0, end_)
             log("  WARNING: no place off the road for the pace car by this pit road: cars may run into it where it stands (Pit road step: a longer pit lane)")
         elif len(chosen) < n_was or s_pace < chosen[0]:
-            log(f"  pace car: 15 m past the last stall it would stand on the track; it gets a place {'before the first stall' if s_pace < chosen[0] else 'at the end of the row'}"
+            log(f"  pace car: 15 m past the last stall it would stand in the way; it gets a place {'before the first stall' if s_pace < chosen[0] else 'at the end of the row'}"
                 + (f", {n_was - len(chosen)} stalls make room" if len(chosen) < n_was else ""))
     sp_ = np.diff([along(x) for x in chosen])
     log(f"  pit stalls: {len(chosen)} of the {n_st} {fx['display']} has, {n_own} where the track's own {len(own)} are, "

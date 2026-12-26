@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.16
+
+Heat 5 staying on a black screen at start with a track from 1.0.14 or 1.0.15 installed.
+
+- **Fixed: Heat 5 stays black at start.** The small plugin some tracks carry (H5TrackStudio.TrackAI.dll 2.6 to 2.8) loaded the game's code before the
+  game was ready. 2.9.0 waits for the game, and if anything in it fails the game goes on without it. Tracks from 1.0.13 and older are not affected.
+- **You don't have to build every track again.** H5 Core uses the newest plugin of all installed mods, so one track built with 1.0.16 covers the others. Or
+  unzip Heat5_Black_Screen_Fix.zip from this release into Heat 5's Mods folder.
+- Fixed: on a pit road with a narrow exit the pace car could be parked in it, and everyone who had stopped queued behind it. Build the track again.
+
 ## 1.0.15
 
 The studio's window staying black on some PCs.
