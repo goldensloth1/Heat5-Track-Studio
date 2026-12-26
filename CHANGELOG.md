@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.15
+
+The studio's window staying black on some PCs.
+
+- **Fixed: a black window.** On some PCs (two graphics chips, an old graphics driver) the page never reached the window. The studio now looks at its
+  own window after it opens. If nothing shows, or the 3D view doesn't work, it opens again drawn in another way and keeps the one that works.
+- **New: "Black window - start here.bat"** next to the .exe goes to the next way by hand, in case the studio doesn't notice.
+- The window writes a log (studio.log in %APPDATA%\H5TrackStudio2), so a problem can be looked into.
+- The first start says what it is doing from the first second. Its text window used to stay black for a while.
+
 ## 1.0.14
 
 Night races, all four series on dirt, tracks with a bridge, and fans on Assetto Corsa tracks, plus fixes from trying well over a hundred NR2003

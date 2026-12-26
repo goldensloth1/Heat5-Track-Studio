@@ -9,7 +9,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEST = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.join(os.path.dirname(ROOT), "heat5-trackstudio-github")
-FILES = ["Heat 5 Track Studio.exe", "Heat 5 Track Studio.bat", "run_studio.py", "requirements.txt", "version.txt", "share/README.txt",
+FILES = ["Heat 5 Track Studio.exe", "Heat 5 Track Studio.bat", "Black window - start here.bat", "run_studio.py", "requirements.txt", "version.txt", "share/README.txt",
          "tools/make_share_zip.py", "tools/make_repo.py", "tools/headless_port.py",
          "tools/trackai_addon/H5TrackStudio.TrackAI.cs", "tools/trackai_addon/build.sh",
          "tools/laprecorder/H5TrackStudio.LapRecorder.cs", "tools/laprecorder/build.sh",

@@ -1,16 +1,17 @@
 """Track Studio desktop window: the editor in a Qt WebEngine view, with native folder / file dialogs for the server."""
 import json
+import os
+import subprocess
+import sys
 import threading
 
-import os
-
-from PySide6.QtCore import QEvent, QObject, Qt, QUrl, Signal, Slot
-from PySide6.QtGui import QIcon
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtGui import QIcon, QImage
 from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow
 from PySide6.QtWebEngineCore import QWebEngineProfile, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 
-from . import server
+from . import graphics, server
 
 
 class Dialogs(QObject):
@@ -119,7 +120,91 @@ class DropFilter(QObject):
         return False
 
 
-def run_window(url):
+class Watch(QObject):
+    """Does the window show the page? Looks at it after loading; when it stays one flat colour (or never loads) the studio starts again with the
+    next way of drawing (graphics.py)."""
+    LOOKS, EVERY, LOAD_S = 4, 1500, 45
+
+    def __init__(self, win, view, mode):
+        super().__init__(win)
+        self.win, self.view, self.mode = win, view, mode
+        self.fine, self.bad, self.crashes, self.over = False, 0, 0, False
+        view.loadFinished.connect(self.loaded)
+        view.renderProcessTerminated.connect(self.crashed)
+        self.late = QTimer(self, singleShot=True, interval=self.LOAD_S * 1000)
+        self.late.timeout.connect(lambda: self.fine or self.next_way("the page did not load"))
+        self.late.start()
+
+    def loaded(self, ok):
+        print("page loaded:", ok, flush=True)
+        if ok and not self.fine:
+            self.late.stop()
+            self.bad = 0
+            QTimer.singleShot(self.EVERY, self.look)
+
+    def look(self):
+        if self.fine or self.over:
+            return
+        if self.win.isMinimized() or not self.win.isVisible():         # nothing is drawn then
+            QTimer.singleShot(self.EVERY, self.look)
+            return
+        import numpy as np
+        im = self.view.grab().toImage().convertToFormat(QImage.Format.Format_RGB888)
+        if im.width() < 50 or im.height() < 50:
+            QTimer.singleShot(self.EVERY, self.look)
+            return
+        a = np.frombuffer(im.constBits(), np.uint8).reshape(im.height(), im.bytesPerLine())[:, :im.width() * 3].reshape(im.height(), im.width(), 3)
+        if not graphics.blank(a[::3, ::3]):
+            self.view.page().runJavaScript(GPU_NAME, self.shown)
+            return
+        self.again("the window stays blank")
+
+    def shown(self, gpu):
+        """The page is there; the editor also needs WebGL."""
+        if self.fine or self.over:
+            return
+        print("the window shows the page; 3D view:", gpu, flush=True)
+        if gpu == "none" and self.mode != "software":
+            self.again("no 3D view")
+            return
+        self.fine = True
+        if self.mode != "normal":
+            graphics.keep(self.mode)
+
+    def again(self, why):
+        self.bad += 1
+        if self.bad >= self.LOOKS:
+            self.next_way(why)
+        else:
+            QTimer.singleShot(self.EVERY, self.look)
+
+    def crashed(self, status, code):
+        self.crashes += 1
+        print("the page's process ended:", status, code, flush=True)
+        if self.over:
+            return
+        if self.fine and self.crashes < 4:
+            QTimer.singleShot(500, self.view.reload)
+        elif not self.fine:
+            self.next_way("the page's process ended")
+
+    def next_way(self, why):
+        if self.over:
+            return
+        self.over = True
+        mode = graphics.after(self.mode)
+        print(f"{why} (graphics: {self.mode}): starting again with {mode}", flush=True)
+        run = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "run_studio.py")
+        subprocess.Popen([sys.executable, run] + graphics.restart_args(sys.argv[1:]), env=graphics.restart_env(mode))
+        QApplication.instance().quit()
+
+
+GPU_NAME = """(() => { const g = document.createElement('canvas').getContext('webgl2'); if (!g) return 'none';
+  const e = g.getExtension('WEBGL_debug_renderer_info'); const n = e ? g.getParameter(e.UNMASKED_RENDERER_WEBGL) : 'yes';
+  const x = g.getExtension('WEBGL_lose_context'); if (x) x.loseContext(); return n; })()"""
+
+
+def run_window(url, mode="normal"):
     try:            # its own taskbar button and icon instead of Python's
         import ctypes
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Heat5TrackStudio")
@@ -137,6 +222,7 @@ def run_window(url):
     st.setAttribute(QWebEngineSettings.WebAttribute.WebGLEnabled, True)
     st.setAttribute(QWebEngineSettings.WebAttribute.Accelerated2dCanvasEnabled, True)
     allow_mouse_lock(view.page())
+    watch = Watch(win, view, mode)  # noqa: F841 (lives as long as the window)
     view.setUrl(QUrl(url))
     drops = DropFilter(view)
     view.loadFinished.connect(lambda _ok: drops.hook(view))

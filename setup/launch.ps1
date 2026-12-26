@@ -88,6 +88,7 @@ function Install-Packages([string]$py) {
     if ($LASTEXITCODE -ne 0) { throw "pip could not be updated (internet connection?)" }
     & $py -m pip install --disable-pip-version-check --no-warn-script-location -r $req
     if ($LASTEXITCODE -ne 0) { throw "the packages could not be installed (internet connection?)" }
+    Say "Checking the packages (up to a minute)..."
     if (-not (Test-Python $py)) { throw "the packages installed but do not load: delete the runtime folder and start again" }
     Set-Content -LiteralPath $stamp -Value (ReqHash) -Encoding ASCII
     Say "Everything is installed." Green
@@ -160,6 +161,8 @@ function Stop-WithError {
 
 Get-ChildItem -LiteralPath $root -Filter "*.old" -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 try {
+    Say "Heat 5 Track Studio" Cyan
+    Say "Checking for updates and for what the studio needs... (this window can stay as it is for up to a minute)"
     Update-Studio
     $py = Find-ReadyPython
     if (-not $py -and (Test-FolderTooLong $root)) {
@@ -173,12 +176,13 @@ try {
     if (-not $py) {
         Say "Heat 5 Track Studio - first start: setting up (only this once)" Yellow
         Say "Everything goes into $rt; nothing else on this PC is changed."
+        Say "This takes a few minutes. The studio opens by itself when it is done. Don't click into this window: that pauses it (Enter goes on)."
         $py = Join-Path $pyDir "python.exe"
         if (-not (Test-Path $py)) { Install-Python }
         Install-Packages $py
         Say ""
     }
-    Say "Starting Heat 5 Track Studio..."
+    Say "Starting Heat 5 Track Studio... its window opens in a few seconds."
     $pyw = Join-Path (Split-Path -Parent $py) "pythonw.exe"
     if (-not (Test-Path $pyw)) { $pyw = $py }
     $argList = @("`"$(Join-Path $root 'run_studio.py')`"") + @($StudioArgs | Where-Object { $_ } | ForEach-Object { "`"$_`"" })

@@ -66,6 +66,10 @@ NOTES
 - Your own projects are in the "projects" folder next to the .exe. Updates keep it.
 - The studio never changes the game: it only reads the stock tracks it builds on and the laps the logger saved.
 - Problems: the window shows the error; starting the .bat shows the full text.
+- The window stays black: the studio notices that by itself, closes after some seconds and opens again, drawn in another way. If yours stays
+  black, close it and double-click "Black window - start here.bat". Still black: close it and start that file once more. Each time it uses
+  the next way and keeps it (the last one opens the studio in your web browser). A new graphics driver often cures it as well.
+  What happened is in studio.log: press Windows+R, type %APPDATA%\H5TrackStudio2 and press Enter. Send that file if you ask for help.
 
 
 UPDATES

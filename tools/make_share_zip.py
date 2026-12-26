@@ -10,7 +10,7 @@ import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOP = "Heat 5 Track Studio"
-FILES = ["Heat 5 Track Studio.exe", "Heat 5 Track Studio.bat", "run_studio.py", "requirements.txt", "version.txt"]
+FILES = ["Heat 5 Track Studio.exe", "Heat 5 Track Studio.bat", "Black window - start here.bat", "run_studio.py", "requirements.txt", "version.txt"]
 DIRS = ["setup", "studio"]
 SKIP_DIRS = {"__pycache__", ".pytest_cache"}
 SKIP_FILES = {os.path.normcase(os.path.join("studio", "importers", "nr2003", "selftest.py"))}
