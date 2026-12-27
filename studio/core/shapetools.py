@@ -202,6 +202,9 @@ def _along(P, lft, s, d):
     return Q, L
 
 
+ON_TRACK = 7.0          # m from the racing line: pit boxes nearer than this stand on the track
+
+
 def pit_from_stalls(pr, b):
     """A pit lane for a track that came without one (an Assetto Corsa track with pit boxes but no ai/pit_lane.ai): beside the
     pit stalls on the track side, `stall_gap` metres from them, leaving the racing line before the first stall and back on
@@ -227,6 +230,13 @@ def pit_from_stalls(pr, b):
     Wd = np.asarray(line.get(side) or [], np.float64)
     Wd = Wd[k] if len(Wd) == n else np.full(len(k), 5.0)
     dist = np.abs(lat)
+    if float(np.median(dist)) < ON_TRACK and not b.get("stall_gap"):
+        # they are start places on the track itself (Autodrom Chayka, a drift layout): no pit road fits between them and the cars
+        try:
+            text, ch, info = pit_where_free(pr, {})
+            return text + f"; the track's own {len(S)} pit boxes stand on the track, {float(np.median(dist)):.0f} m from the racing line", ch, info
+        except ToolError:
+            pass
     # `gap` from the stalls, but never on the racing surface while the stalls leave room for that
     off = np.maximum(np.maximum(dist - gap, np.minimum(dist - 2.5, Wd + 1.0)), 1.0)
     margin = 15.0

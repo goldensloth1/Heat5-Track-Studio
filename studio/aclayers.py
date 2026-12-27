@@ -8,6 +8,10 @@ texel (a constant colour). Evidence for world tiling: the mesh UVs are ~20x anis
 1 per metre) while the multipliers are isotropic and metre-sized; tiling the detail over the mesh UVs is what smeared the road
 ("low res") in the first builds.
 
+ksGrass, the ground shader, is the same with one layer and no mask: colour = txDiffuse x txVariation x gain, txVariation tiled over the
+ground at "scale" repeats per metre. The first picture is often plain grey and all the green is in the second (Sepang: grey hills).
+Only solid sheets are read this way: blades, bushes and people with the same shader have their picture cut out by its alpha.
+
 Used by: the importer (editor textures for the exact layer formula in the 3D view), the build (visual.py: zones per dominant layer,
 each with its own live detail in world space).
 """
@@ -28,6 +32,39 @@ def is_multilayer(shader):
 
 
 _bad = {}
+
+
+ONE = "studio:one layer"          # stands in for the mask of a ksGrass sheet: all of it layer R
+SHEET_DARK = 0.5                  # a sheet keeps at least this share of its picture's brightness (AC evens low gains out with its light)
+
+
+def is_sheet(tex, km):
+    """A solid ground sheet drawn with ksGrass (its picture has no holes) that has a variation picture."""
+    if (km.get("shader") or "").lower() != "ksgrass":
+        return False
+    tx = {k: v[1] for k, v in km["textures"].items()}
+    return tex_ok(tex, tx.get("txDiffuse")) and tex_ok(tex, tx.get("txVariation")) and float(decode(tex, tx["txDiffuse"])[..., 3].min()) > 0.9
+
+
+def sheet_mean(tex, km):
+    """Mean brightness (0..1) of a sheet's variation picture."""
+    return round(max(float(decode(tex, km["textures"]["txVariation"][1])[..., :3].mean()), 1e-3), 4)
+
+
+def _sheet(tex, km):
+    tx = {k: v[1] for k, v in km["textures"].items()}
+    p = km["props"]
+    s = (km.get("props_vec") or {}).get("scale") or [p.get("scale", 0.0)]
+    a = decode(tex, tx["txVariation"])[..., :3]
+    mean = a.mean((0, 1))
+    gain = float(p.get("gain", 1.0) or 1.0)
+    gain = max(gain, SHEET_DARK / max(float(mean.mean()), 1e-3))
+    if ONE not in tex:
+        b = io.BytesIO()
+        Image.new("RGBA", (4, 4), (255, 0, 0, 0)).save(b, "PNG")
+        tex[ONE] = b.getvalue()
+    return dict(base=tx["txDiffuse"], mask=ONE, det=[tx["txVariation"], None, None, None], mult=[abs(float(s[0] or 0.0)), 0.0, 0.0, 0.0],
+                const=[mean.tolist()] + [[1.0, 1.0, 1.0]] * 3, mean=[mean.tolist()] + [[1.0, 1.0, 1.0]] * 3, magic=gain, nm=None, objsp=False)
 
 
 def tex_ok(tex, name):
@@ -51,6 +88,8 @@ def info(tex, km):
     """Layer description of one kn5 material, or None when it is not a usable layered material.
     -> dict(base, mask, det[4] (texture name or None), mult[4], const[4] (rgb used when the layer has no live detail: the corner
     texel for mult 0, white when the layer has no texture), mean[4] (mean detail colour), magic, nm (txDetailNM or None), objsp)."""
+    if is_sheet(tex, km):
+        return _sheet(tex, km)
     if not is_multilayer(km.get("shader")):
         return None
     tx = {k: v[1] for k, v in km["textures"].items()}

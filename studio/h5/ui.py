@@ -161,9 +161,12 @@ def build(pr, did, gp, out_dir, version, log=print):
     if (pr.d.get("settings") or {}).get("h5_multilevel"):
         lines.append("multilevel = 1")
     try:
-        lv = json.load(open(os.path.join(out_dir, "collision.json"))).get("levels")
+        cj = json.load(open(os.path.join(out_dir, "collision.json")))
     except (OSError, ValueError):
-        lv = None
+        cj = {}
+    lv = cj.get("levels")
+    if cj.get("ground_top"):
+        lines += ["# more climb than Heat 5 looks for the ground in (y -100..100): the TrackAI plugin looks from this height down", f"ground_top = {cj['ground_top']:g}"]
     if lv:
         lines += ["# where the lap crosses over itself (x, z, radius): the TrackAI plugin answers with the road the car is on",
                   "two_level = " + "; ".join(f"{x:g} {z:g} {r:g}" for x, z, r in lv)]
@@ -191,7 +194,7 @@ def build(pr, did, gp, out_dir, version, log=print):
         lines += ["# this lap against the base track's: laps on a tank and on a set of tires, and the lap time the speed rating (Auto",
                   "# difficulty) is measured against, come from the base's data and are per lap",
                   "# (H5 Core has no setting for these: applied by H5TrackLoader\\plugins\\H5TrackStudio.TrackAI.dll, for this track only)",
-                  f"laps.scale = {ck['base_lap_m'] / gp['lap_m']:.4f}", f"laptime.scale = {ck['cup_lap'] / ck['base_cup_lap']:.4f}"]
+                  f"laps.scale = {laps_scale(pr.d, gp):.4f}"] + laps_recorded(pr.d) + [f"laptime.scale = {ck['cup_lap'] / ck['base_cup_lap']:.4f}"]
     if dirt:
         lines += ["# dirt for Cup, Xfinity and the Trucks as well (H5 Core has no setting for it: the same plugin, for this track only)", "dirt_track = 1"]
         if dirt["table"] != DIRT.TRUCK[0]:                     # the lap time the speed rating goes by is a late model's in this table
@@ -209,12 +212,29 @@ def build(pr, did, gp, out_dir, version, log=print):
         lines.append("# the lanes the AI uses on pit road (the base's own numbers are made for the base's pit road); applied by the same plugin")
         lines += [f"ai.{k} = {v}" for k, v in pl]
         log("  pit road: two lanes beside the stalls for the AI" + (", and it looks for pit road on the side this track has it" if len(pl) > len(aitune.PIT_LANES) else ""))
+    if ck.get("line_lost_m"):
+        lines += ["# the pit road leaves out a corner where the track turns back: AI cars out of the pits look for the racing line again (they",
+                  "# turned round and drove back to that corner); applied by the same plugin", "line_search = 1"]
     lines += [f"diag_root = {fx['root']}", "diag_prefix = TS_"] + NIGHT.slot_lines(NIGHT.mode(pr.d) == "night")
     open(os.path.join(out, "slot.txt"), "w", encoding="utf-8").write("\n".join(lines) + "\n")
     SER.write_series_txt(out, pr.d, tid, length_mi)
     log(f"  slot.txt: id {tid}, bundle {bundle}, scene {fx['scene']}, donors {', '.join(donors)}; series {mode}"
         f"{' + ' + ', '.join(sorted(extra)) if extra else ''}{'; ' + ', '.join(f'ai.{k} {v}' for k, v in ai) if ai else ''}")
     return dict(id=tid, bundle=bundle, ui=out, length_mi=length_mi)
+
+
+def laps_scale(d, gp):
+    """The base's laps on a tank and on a set of tires times this = the track's own: by distance, or settings.laps_scale. By distance
+    a 25 km lap gets 2.7 laps from a tank (Nordschleife) and the AI stopped on 3 laps of 4: one lap in hand is a third of the tank."""
+    return float((d.get("settings") or {}).get("laps_scale") or gp["checks"]["base_lap_m"] / gp["lap_m"])
+
+
+def laps_recorded(d):
+    """laps.recorded for slot.txt: the base's *recorded* laps times this (settings.laps_recorded); without it they go with laps.scale.
+    The player's car really burns by recorded / desired, the AI's by the tank / desired: when the desired laps are set apart from the
+    distance, the recorded ones have to be this track's own, or the player's tank runs dry long before the pit plan says."""
+    v = (d.get("settings") or {}).get("laps_recorded")
+    return [f"laps.recorded = {float(v):.4f}"] if v else []
 
 
 def gear_lines(did, scale):

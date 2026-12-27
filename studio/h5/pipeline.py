@@ -224,7 +224,7 @@ def run(pr, steps=None, log=print, cancel=None, out_dir=None, project_id=None, f
             did, room, why = choose_base(pr.d, counts_of(col), log=log)
             if room is not None:
                 # no base has enough: the grass collision is simplified to fit (2026-12-22, fresh Sebring: 14 needed, Mid-Ohio has 13)
-                collision.shrink_grass(out, room, log=log)
+                collision.shrink_grass(out, room, log=log, ways=collision.ways_of(pr, out))
             log(f"  base track: {DN.get(did)['display']} ({why})")
             DN.ensure(did, log=log)
             state["base"] = did
@@ -234,7 +234,26 @@ def run(pr, steps=None, log=print, cancel=None, out_dir=None, project_id=None, f
             if not did:
                 raise RuntimeError("run the base step first")
             if s == "gameplay":
-                res[s] = {k: v for k, v in gamedata.build(pr, did, out, log=log)["checks"].items()}
+                try:
+                    got = gamedata.build(pr, did, out, log=log)
+                except gamedata.DataError as e:
+                    pit = pr.d.get("pit") or {}
+                    if not pit.get("lane_own"):
+                        raise
+                    # the way round the walls (pitway) doesn't pass Heat 5's own checks: the track's own lane, the walls across it opened
+                    log(f"  pit lane: the way round the walls does not work in Heat 5 ({str(e)[:160]}): once more with the track's own lane")
+                    pit["lane"] = pit.pop("lane_own")
+                    pr.save()
+                    res["collision"] = state["collision_res"] = collision.build(pr, out, log=log)
+                    import shutil
+                    shutil.copyfile(os.path.join(out, "collision.npz"), os.path.join(out, "collision_full.npz"))
+                    fps["collision"] = fingerprints(pr, out)["collision"]
+                    state["col_counts"] = counts_of(np.load(os.path.join(out, "collision.npz")))
+                    _, room, _ = choose_base(pr.d, state["col_counts"], log=lambda *a: None)
+                    if room is not None:
+                        collision.shrink_grass(out, room, log=log, ways=collision.ways_of(pr, out))
+                    got = gamedata.build(pr, did, out, log=log)
+                res[s] = {k: v for k, v in got["checks"].items()}
             elif s == "art":
                 if same("art", [os.path.join(out, "vis", "meshes.pkl"), os.path.join(out, "vis", "materials.json")]) and \
                         fps.get("art_vis") == _files(os.path.join(out, "vis", "meshes.pkl")):

@@ -425,6 +425,12 @@ def unseen(W, drawn, ground, line, log=print):
 
 
 LANE_HALF, LANE_ALONG = 1.9, 40.0      # m
+GATE_HALF, GATE_ALONG = 3.4, 8.0       # m, right at the place itself: the field comes through there, not one careful car (Dubai: 183 hits)
+NECK_CUT = 3.0                         # m kept clear round the way the cars take through such a gap
+SLIM, SLIM_LONG = 5.5, 50               # m: a walled pit road this narrow for this long is said out loud, nothing can be cut away there
+MOUTH = 12                             # m of a longer narrow pit road where the wall that begins there is moved back from their way
+NECK_FROM, NECK_ROOM, NECK_LONG = 7.2, 8.0, 26.0       # m of room between two wall ends that is too little, over no more than this much of the lane
+
 
 
 def open_lane(W, lane, log=print):
@@ -451,13 +457,14 @@ def open_lane(W, lane, log=print):
     t = np.arange(0, s[-1], 0.5)
     X = np.c_[[np.interp(t, s, lane[:, c]) for c in range(3)]].T
     X = X[np.abs(t[:, None] - at[None]).min(1) < LANE_ALONG]
+    half = np.where(np.abs(t[:, None] - at[None]).min(1) < GATE_ALONG, GATE_HALF, LANE_HALF)[np.abs(t[:, None] - at[None]).min(1) < LANE_ALONG]
     kd = cKDTree(X)
     c = W.mean(1)
-    near = kd.query(c)[0] < 3.0 + np.linalg.norm(W - c[:, None], axis=2).max(1)
+    near = kd.query(c)[0] < GATE_HALF + 1.0 + np.linalg.norm(W - c[:, None], axis=2).max(1)
     P, src = _split(W[near], 1.0)
     c = P.mean(1)
     i = kd.query(c)[1]
-    go = (np.linalg.norm((c - X[i])[:, [0, 2]], axis=1) < LANE_HALF) & (np.abs(c[:, 1] - X[i, 1]) < 3.0)
+    go = (np.linalg.norm((c - X[i])[:, [0, 2]], axis=1) < half[i]) & (np.abs(c[:, 1] - X[i, 1]) < 3.0)
     if not go.any():
         return W
     cut = np.unique(src[go])
@@ -466,3 +473,88 @@ def open_lane(W, lane, log=print):
     keep[ids[cut]] = False
     log(f"  walls: the pit lane runs through a wall at {', '.join(f'{x:.0f} m' for x in at[:4])}{' ...' if len(at) > 4 else ''} from its start: opened there")
     return np.concatenate([W[keep], P[np.isin(src, cut) & ~go]])
+
+
+def widen_necks(W, lane, log=print):
+    """The gap between two wall ends that the pit lane goes through made as wide as Heat 5's field needs: its cars don't line up for a gap
+    of 5 m, one touches the end of the wall and the others stand behind it (Nogaro: 189 hits at one gap, 24 of 100 stops served). Only the
+    ends of walls: where the pit road is that narrow for longer, it stays."""
+    from scipy.spatial import cKDTree
+    from ..geometry import resample
+    lane = np.asarray(lane, np.float64)
+    if len(lane) < 8 or not len(W):
+        return W
+    L = resample(lane, 1.0, False)[0]
+    n = len(L)
+    if n < 60:
+        return W
+    T = L[np.minimum(np.arange(n) + 3, n - 1)] - L[np.maximum(np.arange(n) - 3, 0)]
+    T[:, 1] = 0
+    T /= np.maximum(np.linalg.norm(T, axis=1), 1e-6)[:, None]
+    N = np.stack([-T[:, 2], T[:, 0] * 0, T[:, 0]], 1)
+    # room to either side from the walls' own points, not from rays: a thin fence square across the lane lies between two of those
+    c0, r0 = W.mean(1), np.linalg.norm(W - W.mean(1, keepdims=True), axis=2).max(1)
+    kd = cKDTree(L[:, [0, 2]])
+    P = _split(W[kd.query(c0[:, [0, 2]])[0] < r0 + 8.0], 0.5)[0]
+    c = P.mean(1)
+    e, i = kd.query(c[:, [0, 2]])
+    up = c[:, 1] - L[i, 1]
+    q = (e < 8.0) & (up > 0.1) & (up < 1.6)
+    lat = ((c - L[i]) * N[i]).sum(1)
+    d = [np.full(n, 12.0), np.full(n, 12.0)]
+    for g, x in ((1.0, d[0]), (-1.0, d[1])):
+        z = q & (lat * g > 0)
+        np.minimum.at(x, i[z], np.abs(lat[z]))
+    # the least room within 3 m on either side: the two ends don't stand right across from each other
+    lo = [np.min([np.roll(x, k) for k in range(-3, 4)], axis=0) for x in d]
+    from scipy.ndimage import gaussian_filter1d
+    drive = gaussian_filter1d(L, 8.0, axis=0, mode="nearest")
+    k = np.where(lo[0] + lo[1] < NECK_FROM)[0]
+    k = k[(k > 15) & (k < n - 15)]
+    if not len(k):
+        return W
+    cut = np.where(np.diff(k) > 4)[0]
+    at, drop, add = [], np.zeros(len(W), bool), []
+    for a, b in zip(np.r_[k[0], k[cut + 1]], np.r_[k[cut], k[-1]]):
+        # a side is the end of a wall where the room there grows by 1.5 m or more within 10 m; a wall that goes on both ways stays whole
+        end = [max(d[g][max(a - 10, 0)], d[g][min(b + 10, n - 1)]) > lo[g][a:b + 1].min() + 1.5 for g in (0, 1)]
+        long_ = b - a > NECK_LONG
+        if b - a > SLIM_LONG and np.median((d[0] + d[1])[a:b + 1]) < SLIM:
+            log(f"  WARNING: the pit road is only about {np.median((d[0] + d[1])[a:b + 1]):.1f} m wide between walls for {b - a} m, {a} m from its start: "
+                f"Heat 5's cars go in side by side and will queue there (a smaller field helps)")
+        if long_:                                                 # a narrow road: only where a wall begins at its mouth
+            end = [d[g][max(a - 6, 0)] > lo[g][min(a + 6, n - 1)] + 1.5 for g in (0, 1)]
+            b = min(a + MOUTH, b)
+        if not any(end):
+            continue
+        m = np.arange(a, b + 1)
+        r = np.full(len(L), NECK_ROOM / 2 + 0.3)
+        x = np.minimum(lo, 6.0)
+        if long_:                                                 # a funnel: as wide as a gap at the mouth, the road's own width at its end
+            t = np.clip((np.arange(len(L)) - a) / max(b - a, 1), 0, 1)
+            r = np.maximum(r * (1 - t) + (x[0] + x[1]) / 2 * t - 0.1, (x[0] + x[1]) / 2 - 0.1)
+        off = (x[0] - x[1]) / 2 if all(end) else x[0] - r if end[1] else r - x[1]
+        mid = L[m] + N[m] * off[m, None]                          # the middle of the gap, or beside the wall that goes on
+        near = np.where(~drop & (np.linalg.norm((c0 - mid[len(mid) // 2])[:, [0, 2]], axis=1) < r0 + (b - a) / 2 + 6.0)
+                        & (np.abs(c0[:, 1] - mid[len(mid) // 2][1]) < r0 + 4.0))[0]
+        if not len(near):
+            continue
+        P, src = _split(W[near], 0.5)
+        c = P.mean(1)
+        e = np.linalg.norm((c[:, None] - mid[None])[:, :, [0, 2]], axis=2)
+        i = e.argmin(1)
+        # and round the way the cars take: they cut the lane's bends, over the end of the wall inside (Nogaro again: 197 hits on one end)
+        cut_ = np.linalg.norm((c[:, None] - drive[max(a - 6, 0):b + 7][None])[:, :, [0, 2]], axis=2).min(1)
+        side = ((c - mid[i]) * N[m][i]).sum(1)
+        go = (((e < r[m][None]).any(1)) | (cut_ < NECK_CUT)) & (np.abs(c[:, 1] - mid[i, 1]) < 3.0) & np.where(side > 0, end[0], end[1])
+        if not go.any():
+            continue
+        hit = np.unique(src[go])
+        drop[near[hit]] = True
+        add.append(P[np.isin(src, hit) & ~go])
+        at.append(f"{a} m")
+    if not at:
+        return W
+    log(f"  walls: the ends of walls at a gap the pit lane goes through moved back ({', '.join(at[:4])}{' ...' if len(at) > 4 else ''} from its start): "
+        f"less than {NECK_FROM:.0f} m apart, where Heat 5's cars get stuck")
+    return np.concatenate([W[~drop]] + add)

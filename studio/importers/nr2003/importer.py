@@ -437,6 +437,8 @@ def beyond_walls(cl, strip, line=0.0):
 # 753 / 830 m against Heat 5's own Kansas 366 / 850 m), so they are kept, inside that envelope.
 RUN_IN_MOST = (600.0, 0.30)      # metres, share of the lap
 RUN_OUT_MOST = (920.0, 0.40)
+RUN_OUT_LEAST = (120.0, 0.15)    # Heat 5's own lanes go on 110 - 880 m after the pit road. Phoenix's road course and Croft (22 and 1 m) ended
+                                 # before the wall beside them does: everybody leaving the pits turned into it and the field stood behind
 RUN_IN_DEFAULT, RUN_OUT_DEFAULT = 250.0, 400.0     # no merge point in track.ini: about the median of the stock lanes
 SF_PAST = 40.0                   # the lane crosses the S/F line (dlong 0) with at least this much on both sides
 
@@ -451,6 +453,7 @@ def pit_range(a, b, start, end, lap, most=0.85):
       2.7 km after them,
     - the whole lane at most `most` of a lap, cut evenly: the merges can lie over a lap apart (Anderson leaves the track at 300,
       pits from 445 round past S/F to 263 and joins at 323 = 828 m on an 805 m lap, read as a 23 m lane until 1.0.4; CMS 640 -> 669),
+    - at least RUN_OUT_LEAST after the pit road, for the cars to get up to speed on and past the wall beside it,
     - long enough to cross the S/F line, which Heat 5 needs (Chili Bowl's ends 20 m before it, Wall Stadium's 117 m), when that
       fits inside the same envelope."""
     if not lap or start is None or end is None:
@@ -463,7 +466,7 @@ def pit_range(a, b, start, end, lap, most=0.85):
     if after > max(lap - core, 0.6 * lap):
         after = 0.0
     most_in, most_out = min(RUN_IN_MOST[0], RUN_IN_MOST[1] * lap), min(RUN_OUT_MOST[0], RUN_OUT_MOST[1] * lap)
-    before, after = min(before, most_in), min(after, most_out)
+    before, after = min(before, most_in), min(max(after, min(RUN_OUT_LEAST[0], RUN_OUT_LEAST[1] * lap)), most_out)
     room = max(0.0, most * lap - core)
     if before + after > room:
         before = min(before, max(room / 2, room - after))

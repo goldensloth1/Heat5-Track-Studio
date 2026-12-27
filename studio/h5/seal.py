@@ -7,9 +7,10 @@ import numpy as np
 
 NEAR = 14.0                                                                     # m from the racing line / pit lane
 STEP = 0.25                                                                     # m along an edge
-OUT = np.array([0.005, 0.015, 0.03, 0.05, 0.08, 0.12, 0.16, 0.2, 0.25, 0.3, 0.4])    # m beyond it
+OUT = np.array([0.0015, 0.005, 0.015, 0.03, 0.05, 0.08, 0.12, 0.16, 0.2, 0.25, 0.3, 0.4])    # m beyond it
 # a bank whose side is missing in the source: the ground goes on lower, metres away (Meadowdale: 0.5 to 2.5 m of nothing beside the ramp)
 LEDGE, DROP = np.r_[OUT, np.arange(0.5, 3.01, 0.25)], (0.15, 3.0)
+LEVEL = 0.5                                                                     # m: up to this step, ground beyond a slit goes on level
 DY = 0.8                                                                        # m: other ground this much higher / lower is another level
 
 
@@ -91,10 +92,12 @@ class Cover:
         return out
 
 
-def strips(P, ways, log=print, ledge=False):
+def strips(P, ways, log=print, ledge=False, slit=False):
     """P (n, 3, 3): every drivable triangle; ways (m, 3): racing line + pit lane -> strip triangles (k, 3, 3), facing up.
-    ledge: only wider gaps with lower ground beyond, closed with a slope"""
-    reach, tall = (LEDGE, DROP[1]) if ledge else (OUT, DY)
+    ledge: only wider gaps with lower ground beyond, closed with a slope
+    slit: wider gaps (up to 3 m) with level ground beyond, closed flat (Nordschleife: slits of 0.3 to 2 m in Assetto Corsa's own verge,
+    4 to 12 m from the line with no rail before them: a car that ran wide fell through)"""
+    reach, tall = (LEDGE, DROP[1]) if ledge else (LEDGE, LEVEL) if slit else (OUT, DY)
     from scipy.spatial import cKDTree
     none = np.zeros((0, 3, 3))
     if not len(P) or len(ways) < 4:
@@ -163,12 +166,15 @@ def strips(P, ways, log=print, ledge=False):
     p, q = A[e[s]] * (1 - a) + B[e[s]] * a - low, A[e[s]] * (1 - b) + B[e[s]] * b - low
     v = np.c_[n[e[s], 0], np.zeros(len(s)), n[e[s], 1]] * (wide[s] + 0.03)[:, None]
     dy = np.minimum(high[s] - X[s, 1], 0.0)                                       # to the lower side where the ground steps
-    v[:, 1] = np.where(high[s] >= X[s, 1], np.minimum(high[s] - X[s, 1], 0.05), dy)
+    v[:, 1] = high[s] - X[s, 1] if slit else np.where(high[s] >= X[s, 1], np.minimum(high[s] - X[s, 1], 0.05), dy)
     S = np.concatenate([np.stack([p, q, q + v], 1), np.stack([p, q + v, p + v], 1)])
     up = np.cross(S[:, 1] - S[:, 0], S[:, 2] - S[:, 0])[:, 1] < 0
     S[up] = S[up][:, [0, 2, 1]]
     if ledge:
         log(f"  ground: {count * STEP:.0f} m of open bank edges closed with a slope (up to {widest:.1f} m wide; a car over one fell through)")
+        return S
+    if slit:
+        log(f"  ground: {count * STEP:.0f} m of open edges with level ground beyond closed (gaps up to {widest:.1f} m wide; a car over one fell through)")
         return S
     log(f"  ground: {count} narrow cracks between its pieces closed (up to {widest * 100:.0f} cm; a wheel over one finds no ground)")
     return S

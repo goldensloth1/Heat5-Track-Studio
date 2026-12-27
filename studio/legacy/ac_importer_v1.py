@@ -62,6 +62,24 @@ def read_models_ini(folder, layout):
     return files
 
 
+def first_values(text):
+    """An ini text with every [section] on its own and only the first value of a name in it kept. A section whose heading was lost
+    runs on into the one before (a Mid-Ohio: ASPHALT, then the grass' values: configparser took those, the road became gravel and the
+    whole track a dirt track without pit stops)."""
+    out, seen, n = [], set(), 0
+    for line in text.lstrip("\ufeff").splitlines():
+        t = line.strip()
+        if t.startswith("["):
+            n, seen = n + 1, set()
+            out.append(f"[{n}]")
+        elif n and "=" in t and t[0] not in ";#/=":
+            k = t.split("=", 1)[0].strip().upper()
+            if k not in seen:
+                seen.add(k)
+                out.append(t)
+    return "\n".join(out)
+
+
 def surface_keys(folder, layout):
     """surfaces.ini KEY -> its physics properties (friction, valid track, pit lane, dirt, damping, bumps, sound)."""
     keys = {}
@@ -69,7 +87,8 @@ def surface_keys(folder, layout):
         if os.path.exists(cand):
             cp = configparser.ConfigParser(strict=False, interpolation=None)
             try:
-                cp.read(cand, encoding="utf-8")
+                with open(cand, encoding="utf-8", errors="replace") as fh:
+                    cp.read_string(first_values(fh.read()))
             except Exception:
                 continue
 
@@ -117,12 +136,13 @@ def map_surface(key, props):
         return "GRASS"
     if "SAND" in k or (p.get("dirt", 0) >= 0.8 and p.get("damping", 0) >= 0.1):
         return "SAND"
-    if any(w in k for w in ("GRAVEL", "GRV", "STONE")) or p.get("dirt", 0) >= 0.8:
+    paved = any(w in k for w in ("ASPH", "TARMAC")) and p.get("friction", 1.0) >= 0.9          # whatever dust its file gives it
+    if any(w in k for w in ("GRAVEL", "GRV", "STONE")) or p.get("dirt", 0) >= 0.8 and not paved:
         return "GRAVEL"
     kerb = any(w in k for w in ("KERB", "CURB", "RUMBLE", "SAUSAGE")) or "kerb" in p.get("wav", "")
     # bumpy = loose ground only when it also throws dirt or is off the track: aa_atlanta gives its worn ROAD a shake (SIN_HEIGHT 0.02,
     # dirt 0, valid track), and the whole oval became gravel
-    if p.get("bumps", 0) > 0.01 and not kerb and (p.get("dirt", 0) > 0 or not p.get("valid", True)):
+    if p.get("bumps", 0) > 0.01 and not kerb and not paved and (p.get("dirt", 0) > 0 or not p.get("valid", True)):
         return "GRAVEL"
     if "DIRT" in k or "SOIL" in k or "MUD" in k:
         return "DIRT"

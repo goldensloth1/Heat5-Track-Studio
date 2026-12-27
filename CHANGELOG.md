@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.0.17
+
+Pit road. Build a track again to get these; import it again where a line says so. Checked in built tracks and in offline races with full fields, not yet
+in the game.
+
+- **Fixed: pit boxes that didn't count.** On about one track in seven the pit entry was set after the first boxes or the pit exit before the last ones: cars
+  stopped there and the game didn't take it as a stop, or never let them out. Both are now placed the way Heat 5's own tracks have them. In our offline
+  races Paris GP went from 40 of 63 stops done to 101 of 101.
+- **Fixed: cars stuck at narrow gaps.** Where pit road goes between wall ends that are close together, or into a narrow road between walls, the ends are moved
+  back in the collision and the way in is a funnel. The wall still looks the same, so a car can clip its first metres. A pit road that is under 5.5 m wide all
+  along stays slow; the build log says so.
+- **Fixed: AI cars turned round after a pit stop and drove against the race** where pit road leaves out a sharp corner (Spa's Bus Stop, Paul Ricard, Curitiba).
+  The small plugin these tracks carry (2.11.0) has them find the racing line again as they leave the pits.
+- **Pit road that starts or ends behind a wall** is led on along the track to where cars can reach it, and the exit road is long enough to get past the wall
+  beside it (NR2003 tracks: import again).
+- **Pit road recorded on the race track** while the boxes are behind the pit wall (Montreal) is laid beside the boxes.
+- **Pit boxes are left out where cars can't use them:** right at the pit entry, behind a narrow gap, on both sides of a sideways step, past the pit exit, or
+  where the parked car would stand in the way. Some tracks have a smaller field because of it.
+- **The pace car** no longer stands in a narrow pit exit or on the other side of the track.
+- The AI's way down pit road keeps clear of walls: fewer scrapes, fewer queues.
+- **Fixed: grey grass and white gravel** on some Assetto Corsa tracks (Sepang). The studio left out half of the colour of one kind of ground. Building again is
+  enough; import again to see it in the 3D view too.
+- **Fixed: grass tufts** were made again for every row of trees (Brno's build took over 4 minutes longer), and never on tracks without such rows.
+- Fixed: guard rails of corrugated steel could be left without collision, and cars could fall through gaps in the ground beside the road.
+- Fixed: on tracks with more than 190 m of climb the ground was missing at the top.
+- Fixed (import again): an Assetto Corsa track with a damaged surfaces.ini could become a dirt track without pit stops (Mid-Ohio).
+
 ## 1.0.16
 
 Heat 5 staying on a black screen at start with a track from 1.0.14 or 1.0.15 installed.

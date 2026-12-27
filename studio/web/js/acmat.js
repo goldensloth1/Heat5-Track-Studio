@@ -3,6 +3,7 @@
 //  - Assetto Corsa layered materials (ksMultilayer*): colour = base x (mask.r x detailR + ... + mask.a x detailA) x magicMult;
 //    base and mask on the mesh UVs, each detail tiled over the ground (world x / z in metres x multR..A); a layer whose
 //    multiplier is 0 is one colour (its corner texels). The mask's alpha comes as its own grey image (?ch=a), like v1.
+//  - ksGrass ground sheets (tags.sheet, set by the importer): colour = base x variation (tiled over the ground) x gain
 //  - other materials: the diffuse texture; opaque ones get the texture without alpha (?ch=rgb): AC keeps data there
 //    (MultiMap blend factors, unused 0 alpha) that must not darken the colour
 //  - cut-outs use the material's ksAlphaRef as AC does (v1: always 0.5)
@@ -66,17 +67,22 @@ void main() {
 
 const solid = (v) => { const t = new THREE.DataTexture(new Uint8Array([v, v, v, 255]), 1, 1); t.needsUpdate = true; return t; };
 const WHITE = solid(255), BLACK = solid(0);
+let RED = null;
+const solidRed = () => { if (!RED) { RED = new THREE.DataTexture(new Uint8Array([255, 0, 0, 255]), 1, 1); RED.needsUpdate = true; } return RED; };
 
 export function isLayered(d) {
   const t = d.tex || {};
   return /^ksMultilayer/.test(d.shader || '') && !!(t.txDiffuse || t.diffuse) && !!(t.txMask || t.mask);
 }
 
+const SHEET_DARK = 0.5;          // as aclayers.py: a sheet keeps at least this share of its picture's brightness (measured there)
+export const isSheet = (d) => !!(d.tags && d.tags.sheet && d.tex && d.tex.txVariation && /^ksGrass$/i.test(d.shader || ''));
+
 // d: the material document; tex(ref, ch) -> THREE.Texture; shared: {uFog} uniform shared by every material (set per frame)
 export function trackMaterial(d, tex, shared, wire = false) {
   const t = d.tex || {}, p = d.props || {};
   const blend = d.blend === 'cutout' ? 1 : d.blend === 'blend' ? 2 : 0;
-  const ml = isLayered(d);
+  const sheet = isSheet(d), ml = sheet || isLayered(d);
   const base = ml ? (t.txDiffuse || t.diffuse) : t.diffuse;
   const u = {
     uTex: { value: base ? tex(base, blend === 0 ? 'rgb' : null) : WHITE }, uHasTex: { value: base ? 1 : 0 },
@@ -90,7 +96,13 @@ export function trackMaterial(d, tex, shared, wire = false) {
     uKA: { value: +p.ksAmbient > 0 ? +p.ksAmbient : 0.27 }, uKD: { value: +p.ksDiffuse >= 0 && p.ksDiffuse !== undefined ? +p.ksDiffuse : 0.27 },
     uKE: { value: Math.min(+p.ksEmissive || 0, 1) },
   };
-  if (ml) {
+  if (sheet) {
+    const s = ((d.tags.props_vec || {}).scale || [p.scale || 0])[0];
+    u.uMaskA.value = BLACK; u.uMask.value = solidRed();
+    u.uDet0.value = tex(t.txVariation, 'rgb');
+    u.uMult.value.set(Math.abs(+s || 0), 0, 0, 0);
+    u.uMagic.value = Math.max(+(p.gain ?? 1) || 1, SHEET_DARK / Math.max(+d.tags.sheet || 1, 1e-3));
+  } else if (ml) {
     const mk = t.txMask || t.mask;
     u.uMask.value = tex(mk, 'rgb'); u.uMaskA.value = tex(mk, 'a');
     const mult = ['R', 'G', 'B', 'A'].map((c, k) => {

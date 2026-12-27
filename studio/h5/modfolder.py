@@ -25,6 +25,7 @@ from ..core import fsutil
 
 TRACKS_REL = ("NASCARHeat5_Data", "StreamingAssets", "PC", "AssetBundles", "Tracks")
 PLUGIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "plugin", "H5TrackStudio.TrackAI.dll")
+PLUGIN_DATE = (2026, 12, 26, 20, 0, 0)      # as in tools/trackai_addon/build.sh: unpacking the studio can give the file today's date
 PLUGIN_REL = ("H5TrackLoader", "plugins", "H5TrackStudio.TrackAI.dll")
 MARK = "Heat 5 Track Studio"
 MARKS = (MARK, "Heat 5 Track Studio 2")      # folders built before the 2026-12-21 rename still count as the studio's own
@@ -70,7 +71,7 @@ def check(sab, ui_dir):
 def needs_plugin(kv):
     """slot.txt lines only our plugin can apply. Gearing and field size are H5 Core's own settings (rear_end.*, max_cars): no code.
     Most tracks ship no dll."""
-    return [k for k in kv if k.startswith("ai.") or k in ("laps.scale", "laptime.scale", "night_lights", "dirt_track", "two_level")]
+    return [k for k in kv if k.startswith("ai.") or k in ("laps.scale", "laptime.scale", "night_lights", "dirt_track", "two_level", "ground_top", "line_search")]
 
 
 def core_reads_settings(game):
@@ -185,7 +186,7 @@ def build(pr, sab, ui_dir, version, base_name, out_dir, project_id=None, log=pri
     if ai_lines:
         if not os.path.isfile(PLUGIN):
             raise RuntimeError(f"the AI plugin is missing ({PLUGIN}): run tools/trackai_addon/build.sh")
-        parts["/".join(PLUGIN_REL)] = PLUGIN                           # its fixed mtime goes in the zip: no clash between track mods
+        parts["/".join(PLUGIN_REL)] = PLUGIN                           # with PLUGIN_DATE: no clash between track mods
     files = {rel.replace("/", "\\"): _sha(p) for rel, p in parts.items()}
     src = pr.d.get("source") or {}
     srcname = {"nr2003": "NASCAR Racing 2003", "ac": "Assetto Corsa"}.get(src.get("kind"), "another game")
@@ -219,6 +220,10 @@ Notes
     ztmp = zp + ".tmp"
     with zipfile.ZipFile(ztmp, "w", allowZip64=True) as z:
         for rel, p in sorted(parts.items()):
+            if p == PLUGIN:                                           # the same date in every track mod: H5 Core counts another date as a clash
+                with open(p, "rb") as fh:
+                    z.writestr(zipfile.ZipInfo(f"{name}/{rel}", PLUGIN_DATE), fh.read(), zipfile.ZIP_STORED)
+                continue
             z.write(p, f"{name}/{rel}", zipfile.ZIP_STORED if p.endswith((".sab", ".dll", ".png")) else zipfile.ZIP_DEFLATED)
         z.writestr(f"{name}/README.txt", readme.replace("\n", "\r\n"), zipfile.ZIP_DEFLATED)
         z.writestr(f"{name}/manifest.json", json.dumps(manifest, indent=1), zipfile.ZIP_DEFLATED)

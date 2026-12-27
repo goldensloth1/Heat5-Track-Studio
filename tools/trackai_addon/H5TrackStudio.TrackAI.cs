@@ -18,6 +18,9 @@
 // 2.6.0 (2026-12-24): "night_lights = 1" (a night race): TimeOfDayToggle.do_awake prefix. The scene's night objects are replaced by
 // five directional lights like those of Heat 5's own night tracks (which light layer 27), and materials named "...~lamp" glow at night.
 // 2.8.0 (2026-12-25): "two_level = x z r; ...": both roads work where a lap crosses over itself (figure eights, bridges).
+// 2.11.0 (2026-12-26): "line_search = 1": AI cars turned round after the pits where the pit road leaves out a corner that turns back (Spa).
+// 2.10.0 (2026-12-26): "ground_top = y": a track with more than 190 m of climb (Nordschleife: 293 m). Heat 5 looks for the ground from y = 100 down
+// to y = -100 only; on such a track the ray starts at y instead.
 // 2.9.0 (2026-12-26): 2.6 - 2.8 kept Heat 5 on a black screen at start. H5 Core lists all types of a plugin before Unity is up; ours had types
 // made of the game's (a class on ID2DConvertedTrackData, Vector3 lists), so the game's code was loaded far too early, and the error that
 // followed went out of the AssemblyLoad event into the game. Now Starter.cs is the plugin, without one game or Unity type, and carries
@@ -31,6 +34,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Reflection;
 using D2DConvertedDataWarehouse;
 using HarmonyLib;
@@ -46,8 +50,8 @@ using UnityEngine;
 using Physics = D2DConvertedDataWarehouse.Physics;
 
 // H5 Core: when two mods bring different copies of a loader dll, the newest version wins (raise it with every change)
-[assembly: AssemblyVersion("2.9.0.0")]
-[assembly: AssemblyFileVersion("2.9.0.0")]
+[assembly: AssemblyVersion("2.11.0.0")]
+[assembly: AssemblyFileVersion("2.11.0.0")]
 
 namespace H5TrackStudio.TrackAI
 {
@@ -82,9 +86,9 @@ namespace H5TrackStudio.TrackAI
                 if (game == null)
                     game = Path.GetDirectoryName(Path.GetDirectoryName(dir));
                 s_tracks = Path.Combine(game, Path.Combine("NASCARHeat5_Data", Path.Combine("StreamingAssets", Path.Combine("PC", Path.Combine("AssetBundles", "Tracks")))));
-                Log("H5 Track Studio AI 2.9.0 starting, tracks folder " + s_tracks);
-                bool ai_ = Any("ai."), laps_ = Any("laps.scale") || Any("laptime."), field_ = Any("field_max"), gear_ = Any("setup.gear_scale"), night_ = Any("night_lights"), dirt_ = Any("dirt_track"), two_ = Any("two_level");
-                if (!ai_ && !laps_ && !field_ && !gear_ && !night_ && !dirt_ && !two_)
+                Log("H5 Track Studio AI 2.11.0 starting, tracks folder " + s_tracks);
+                bool ai_ = Any("ai."), laps_ = Any("laps.scale") || Any("laptime."), field_ = Any("field_max"), gear_ = Any("setup.gear_scale"), night_ = Any("night_lights"), dirt_ = Any("dirt_track"), two_ = Any("two_level") || Any("ground_top"), line_ = Any("line_search");
+                if (!ai_ && !laps_ && !field_ && !gear_ && !night_ && !dirt_ && !two_ && !line_)
                 {
                     Log("no installed track needs this plugin - nothing hooked");
                     return;
@@ -98,6 +102,8 @@ namespace H5TrackStudio.TrackAI
                     Alone("dirt", delegate { DirtTracks.HookDirt(h); });
                 if (two_)
                     Alone("levels", delegate { Levels.HookLevels(h); });
+                if (line_)
+                    Alone("line", delegate { LinePlace.HookLine(h); });
                 if (ai_ && m != null && m.ReturnType == typeof(void))
                 {
                     h.Patch(m, null, new HarmonyMethod(typeof(Main).GetMethod("After", BindingFlags.Static | BindingFlags.NonPublic)));
@@ -148,6 +154,103 @@ namespace H5TrackStudio.TrackAI
             }
         }
 
+        internal static class LinePlace
+        {
+            // slot.txt line_search = 1: the pit road leaves out a corner in which the track turns back (Spa: the Bus Stop). While an AI car
+            // is on pit road Heat 5 only moves its place on the racing line on, never past such a corner: the car comes out of the pits,
+            // turns round and drives back to that corner against the race. The physics has a "look for the place again" switch for a car that
+            // was put somewhere else; it is set here once, when the car leaves the pits, and the physics clears it itself. Only for the
+            // physics dll of Heat 5 1.0 this was tried with (its time stamp and size; the Late Models have another), only through
+            // Read / WriteProcessMemory, which fail instead of crashing, and only where the car's number is found where it has to be.
+            const uint Stamp = 0x5ff77dfa, Image = 0xaf000;
+            const long Cars = 0xa11e0;
+            const int Number = 0xf18, Line = 0x8f8, First = 0x38, Again = 0x30;
+
+            [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandleW(string name);
+            [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+            [DllImport("kernel32.dll")] static extern bool ReadProcessMemory(IntPtr p, IntPtr at, byte[] b, IntPtr n, out IntPtr done);
+            [DllImport("kernel32.dll")] static extern bool WriteProcessMemory(IntPtr p, IntPtr at, byte[] b, IntPtr n, out IntPtr done);
+
+            static string s_track;
+            static bool s_on;
+            static int s_said;
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            internal static void HookLine(Harmony h)
+            {
+                MethodInfo m = null;
+                Type br = typeof(CarList).Assembly.GetType("DLLBridge") ?? typeof(LinePlace);
+                foreach (Type t in br.GetNestedTypes(BindingFlags.Public | BindingFlags.NonPublic))
+                    m = m ?? t.GetMethod("PitPhobLeavePitLane", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+                m = m ?? br.GetMethod("PitPhobLeavePitLane", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+                if (m == null || m.ReturnType != typeof(void))
+                {
+                    Log("PitPhobLeavePitLane not found - AI cars may turn round after the pits");
+                    return;
+                }
+                h.Patch(m, null, new HarmonyMethod(typeof(LinePlace).GetMethod("AfterPits", BindingFlags.Static | BindingFlags.NonPublic)));
+                Log("hooked PitPhobLeavePitLane (place on the racing line)");
+            }
+
+            static void AfterPits(int __0)
+            {
+                try
+                {
+                    string id = CurrentTrack();
+                    if (id != s_track)
+                    {
+                        s_track = id;
+                        s_on = SlotValue(id, "line_search") == "1";
+                        s_said = 0;
+                    }
+                    if (!s_on)
+                        return;
+                    string e = Look(GetCurrentProcess(), GetModuleHandleW("physimpl.dll").ToInt64(), __0);
+                    if (s_said++ < 3)
+                        Log(id + ": car " + __0 + " out of the pits, place on the racing line: " + (e ?? "looked for again"));
+                }
+                catch (Exception e)
+                {
+                    s_on = false;
+                    Log("line_search error, off: " + e.Message);
+                }
+            }
+
+            static byte[] Read(IntPtr p, long at, int n)
+            {
+                byte[] b = new byte[n];
+                IntPtr done;
+                return at > 0x10000 && ReadProcessMemory(p, new IntPtr(at), b, new IntPtr(n), out done) && done.ToInt64() == n ? b : null;
+            }
+
+            /// null = done, else why not
+            internal static string Look(IntPtr proc, long phys, int car)
+            {
+                byte[] b = Read(proc, phys + 0x3c, 4);
+                if (car < 0 || car > 47 || b == null)
+                    return "no physics";
+                long pe = phys + BitConverter.ToInt32(b, 0);
+                byte[] st = Read(proc, pe + 8, 4), im = Read(proc, pe + 0x50, 4);
+                if (st == null || im == null || BitConverter.ToUInt32(st, 0) != Stamp || BitConverter.ToUInt32(im, 0) != Image)
+                    return "another physics dll, left alone";
+                b = Read(proc, phys + Cars + 8 * car, 8);
+                long ai = b == null ? 0 : BitConverter.ToInt64(b, 0);
+                b = Read(proc, ai + Number, 4);
+                if (b == null || BitConverter.ToInt32(b, 0) != car)
+                    return "not an AI car";
+                b = Read(proc, ai + Line, 8);
+                long line = b == null ? 0 : BitConverter.ToInt64(b, 0);
+                b = Read(proc, line + First, 8);
+                if (b == null || Read(proc, BitConverter.ToInt64(b, 0), 0x78) == null)
+                    return "no racing line";
+                b = Read(proc, line + Again, 1);
+                if (b == null || b[0] > 1)
+                    return "not what it should be";
+                IntPtr done;
+                return WriteProcessMemory(proc, new IntPtr(line + Again), new byte[] { 1 }, new IntPtr(1), out done) ? null : "not written";
+            }
+        }
+
         static class Levels
         {
             // Where a lap crosses over itself (slot.txt two_level = x z r; x z r). Heat 5 finds the ground with a ray from y = 100: always the
@@ -161,6 +264,7 @@ namespace H5TrackStudio.TrackAI
             static int s_carsFrame = -1, s_groundMask, s_levelErrors;
             static FieldInfo s_rco;
             static bool s_row;
+            static float s_high = 100f;                            // where the ray starts: the game's own 100, or slot.txt ground_top
             static Vector3 s_rowAt;
 
 
@@ -172,12 +276,12 @@ namespace H5TrackStudio.TrackAI
                 s_rco = typeof(MGIPhysXProvider).GetField("m_rco", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
                 if (q == null || c == null || s_rco == null)
                 {
-                    Log("ground query not found - at a bridge every car gets the upper road");
+                    Log("ground query not found - at a bridge every car gets the upper road, and ground over y = 100 is missing");
                     return;
                 }
                 h.Patch(c, null, new HarmonyMethod(typeof(Levels).GetMethod("AfterTerrain", BindingFlags.Static | BindingFlags.NonPublic)));
                 h.Patch(q, new HarmonyMethod(typeof(Levels).GetMethod("BeforeGround", BindingFlags.Static | BindingFlags.NonPublic)), null);
-                Log("hooked MGITerrainProvider (a road over a road)");
+                Log("hooked MGITerrainProvider (a road over a road, ground over y = 100)");
             }
 
             static void AfterTerrain()
@@ -185,10 +289,17 @@ namespace H5TrackStudio.TrackAI
                 s_zones.Clear();
                 s_carsFrame = -1;
                 s_row = false;
+                s_high = 100f;
                 try
                 {
                     s_groundMask = 1 << LayerMask.NameToLayer("Terrain");
-                    string id = CurrentTrack(), v = SlotValue(id, "two_level");
+                    string id = CurrentTrack(), v = SlotValue(id, "two_level"), g = SlotValue(id, "ground_top");
+                    float y;
+                    if (g != null && float.TryParse(g, NumberStyles.Float, CultureInfo.InvariantCulture, out y) && y > 100f && y < 5000f)
+                    {
+                        s_high = y;
+                        Log(id + ": the ground is looked for from y = " + y.ToString(CultureInfo.InvariantCulture));
+                    }
                     if (v == null)
                         return;
                     foreach (string part in v.Split(';'))
@@ -224,7 +335,8 @@ namespace H5TrackStudio.TrackAI
 
             static bool BeforeGround(MGITerrainProvider __instance, ref TerrainHeightResult result, TerrainHeightQuery query, ref bool __result)
             {
-                if (s_zones.Count == 0)
+                float high = s_high;
+                if (s_zones.Count == 0 && high <= 100f)
                     return true;
                 try
                 {
@@ -235,12 +347,14 @@ namespace H5TrackStudio.TrackAI
                         inside = d < s_zones[i].y;
                         near = near || d < s_zones[i].y + 40f;
                     }
-                    if (!inside && !near)
+                    bool level = inside || near;
+                    if (!level && high <= 100f)
                         return true;
-                    ReadCars();
-                    bool known = query.cur_cookie > 0;
-                    float last = query.cur_cookie / 256f - 1000f, best = float.MaxValue, top = 100f;
-                    for (int i = 0; i < s_cars.Count; i++)
+                    if (level)
+                        ReadCars();
+                    bool known = level && query.cur_cookie > 0;
+                    float last = query.cur_cookie / 256f - 1000f, best = float.MaxValue, top = high;
+                    for (int i = 0; level && i < s_cars.Count; i++)
                     {
                         float a = s_cars[i].x - query.x, b = s_cars[i].z - query.z, d = a * a + b * b;
                         if (d > 12.25f)
@@ -248,16 +362,16 @@ namespace H5TrackStudio.TrackAI
                         float s = known ? Mathf.Abs(s_cars[i].y - last) : d;
                         if (s < best) { best = s; top = s_cars[i].y + 1.5f; }
                     }
-                    bool alone = best == float.MaxValue && !known;
+                    bool alone = level && best == float.MaxValue && !known;
                     if (best == float.MaxValue && known)
                         top = last + 1.5f;
                     else if (alone && s_row && (s_rowAt.x - query.x) * (s_rowAt.x - query.x) + (s_rowAt.z - query.z) * (s_rowAt.z - query.z) < 900f)
                         top = s_rowAt.y + 2.5f;
                     if (!inside)
-                        top = 100f;
+                        top = high;
                     RaycastHit hit;
-                    bool found = UnityEngine.Physics.Raycast(new Ray(new Vector3(query.x, top, query.z), Vector3.down), out hit, 200f, s_groundMask);
-                    if (top < 100f && (!found || (alone && hit.point.y < top - 6.5f)))
+                    bool found = UnityEngine.Physics.Raycast(new Ray(new Vector3(query.x, top, query.z), Vector3.down), out hit, high + 100f, s_groundMask);
+                    if (top < high && (!found || (alone && hit.point.y < top - 6.5f)))
                     {
                         // no ground at this level here (beside the road under a bridge): level on, never the deck above
                         float flat = top - (alone ? 2.5f : 2f);
@@ -523,7 +637,7 @@ namespace H5TrackStudio.TrackAI
 
         // The numbers of the base track that are counted per lap. physimpl uses the "desired" laps per tank / set of tires as they are
         // for the AI's pit plan and the fuel estimate, and recorded / desired as a ratio for the player's burn and wear: both are
-        // scaled, so the ratio stays. The objects are made new for every race.
+        // scaled, so the ratio stays, unless "laps.recorded" gives the recorded ones their own scale. The objects are made new for every race.
         static void AfterTrackInfo(CValueFileObjectCollectionProvider dst)
         {
             try
@@ -531,10 +645,10 @@ namespace H5TrackStudio.TrackAI
                 string id = CurrentTrack();
                 if (id == null || dst == null)
                     return;
-                float k = Scale(id, "laps.scale"), t = Scale(id, "laptime.scale");
+                float k = Scale(id, "laps.scale"), r = SlotValue(id, "laps.recorded") != null ? Scale(id, "laps.recorded") : k, t = Scale(id, "laptime.scale");
                 if (MGIOptionsHub.GetGlobal().GetLeague() != LeagueType.DIRT)
                     t *= Scale(id, "laptime.stock");             // stock cars on a dirt track whose lap times are a late model's
-                if (k == 1f && t == 1f)
+                if (k == 1f && r == 1f && t == 1f)
                     return;
                 IValueFileObjectCollectionProvider src = dst;
                 Physics p = src.GetTrackInfoObject("Physics") as Physics;
@@ -542,13 +656,13 @@ namespace H5TrackStudio.TrackAI
                 if (p != null)
                 {
                     float was = p.blackbox_desired_laps_per_fuel;
-                    Mul(ref p.blackbox_recorded_laps_per_fuel, k);
+                    Mul(ref p.blackbox_recorded_laps_per_fuel, r);
                     Mul(ref p.blackbox_desired_laps_per_fuel, k);
-                    Mul(ref p.blackbox_recorded_laps_per_set_of_tires, k);
+                    Mul(ref p.blackbox_recorded_laps_per_set_of_tires, r);
                     Mul(ref p.blackbox_desired_laps_per_set_of_tires, k);
                     Mul(ref p.spotter_time_to_beat, t);
                     Log(id + ": laps per tank " + was.ToString("0.#", CultureInfo.InvariantCulture) + " -> "
-                        + p.blackbox_desired_laps_per_fuel.ToString("0.#", CultureInfo.InvariantCulture) + ", rating lap times x"
+                        + p.blackbox_desired_laps_per_fuel.ToString("0.#", CultureInfo.InvariantCulture) + ", recorded " + p.blackbox_recorded_laps_per_fuel.ToString("0.##", CultureInfo.InvariantCulture) + ", rating lap times x"
                         + t.ToString("0.###", CultureInfo.InvariantCulture) + ", engine " + p.engine_name + ", body " + p.body_name);
                 }
                 if (ai != null)

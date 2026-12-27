@@ -351,11 +351,14 @@ def _build(pr, out_dir, tw, log):
             # is plain white: its colour is in the detail map)
             own = bool(rel) and (os.path.basename(rel).startswith("user_") or rel.replace("\\", "/").startswith("textures_hd/"))
             if not own and ok(tex, tx.get("txDiffuse")):
-                L = AL.info(tex, km)
+                L = AL.info(tex, {**km, "shader": sh, "props": p, "textures": {k: (0, v) for k, v in tx.items()},
+                                  "props_vec": {**(km.get("props_vec") or {}), **{k: [v] for k, v in ((cs or {}).get("props") or {}).items()}}})
                 if L:
+                    if L["mask"] == AL.ONE:
+                        kind = o["kind"] = "opaque"          # a solid sheet: nothing in it to cut out
                     # layered material (aclayers.py): the colour without the fine detail here; one zone per dominant layer below,
                     # each with its own live detail tiled over the ground
-                    o["main"] = tw.add(f"{src_key(m)}_mlbake2{'_asph' if is_asph else ''}", "albedo", ml_main(tex, L, is_asph, is_road),
+                    o["main"] = tw.add(f"{src_key(m)}_mlbake{3 if cs else 2}{'_asph' if is_asph else ''}", "albedo", ml_main(tex, L, is_asph, is_road),
                                        raw=is_asph, cap=CAP["road"] if is_road else 2048)
                     ml_zones[key] = (L, (AL.decode(tex, L["mask"]) * 255 + 0.5).astype(np.uint8), tex)      # bytes: as floats 1 GB (Zolder)
                 else:
@@ -519,6 +522,7 @@ def _build(pr, out_dir, tw, log):
         trees_3d(groups, materials, main_fn, d, col, y_off, tw, log)
     for mk, L in rows.items():
         groups.setdefault(mk, []).extend(L)
+    if trees_on:          # once, after all rows: inside the loop it ran again for every tree row (Brno: 10 times) and never without one
         grass_tufts(groups, materials, main_fn, ml_zones, ground, road, d, col, y_off, log)
     lift_dark(groups, materials, None, d, col, y_off, tw, log)
     lift_dark(groups, materials, ground, d, col, y_off, tw, log)

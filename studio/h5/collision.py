@@ -9,7 +9,8 @@ Rules from the hand-made ports:
 - wall triangles are written double-sided (source walls facing away from the track collide too), without flat tops (walls.py);
 - where a source has visual terrain but no physics under it (AC tracks: hills, verges), the visual ground within 60 m of the racing line
   becomes grass 5 cm lower (Laguna Seca: two reachable strips had no ground);
-- world y offset: Heat 5's terrain ray starts at y = 100 and reaches 200 m, so the roads must sit well inside (y_off below).
+- world y offset: Heat 5's terrain ray starts at y = 100 and reaches 200 m, so the roads must sit well inside (y_off below). A track that
+  climbs more than that (TALL) gets its lowest road at y = 5 and its own start of the ray (slot.txt ground_top, the TrackAI plugin).
 """
 import json
 import os
@@ -65,6 +66,9 @@ def stray_mask(P, band):
     return (c < band[0] - STRAY_DY) | (c > band[1] + STRAY_DY)
 
 
+TALL = 190.0             # m of climb the game's own ray has room for
+
+
 def y_offset(ys):
     """Metres added to every height: 0 when the drivable surfaces already sit in -60..60 m, else their height range is centred in the
     terrain ray's window (y -100..100; Bathurst's 174 m of climb fits)."""
@@ -73,6 +77,9 @@ def y_offset(ys):
     lo, hi = float(np.min(ys)), float(np.max(ys))
     if lo > -60 and hi < 60:
         return 0.0
+    if hi - lo > TALL:
+        # all of it over 0: the chase camera's own ray is only its height + 10 m long, and the game's fog thickens below a height of its own
+        return float(np.round(5.0 - lo, 1))
     return float(-np.round((lo + hi) / 2, 1))
 
 
@@ -156,8 +163,9 @@ def build(pr, out_dir, log=print):
             + ", ".join(f"{k} ({v})" for k, v in sorted(stray.items(), key=lambda x: -x[1])[:6]))
     ys = np.concatenate([P[..., 1].ravel() for c, P in pieces if c in ("road", "apron", "berm")] or [np.zeros(0)])
     y_off = y_offset(ys)
-    if len(ys) and float(np.ptp(ys)) > 190.0:
-        raise RuntimeError(f"the drivable surfaces climb {np.ptp(ys):.0f} m: more than Heat 5's terrain ray reaches (200 m)")
+    tall = len(ys) > 0 and float(np.ptp(ys)) > TALL
+    if tall:
+        log(f"  the road climbs {np.ptp(ys):.0f} m, more than Heat 5 looks for the ground in (y -100..100): the TrackAI plugin starts higher here")
     sets = {k: [] for k in GROUND_SETS + ("wall",)}
     vis, sides = [], []
     for cls, P in pieces:
@@ -254,6 +262,7 @@ def build(pr, out_dir, log=print):
         sets["wall"] = [walls.clean(walls.joints(W, ways, log), log)]           # both sides, no flat tops, no ends inside a wall
         if len(lane) > 3:
             sets["wall"] = [walls.open_lane(sets["wall"][0], to_h5(np.asarray(lane, np.float64), y_off), log)]
+            sets["wall"] = [walls.widen_necks(sets["wall"][0], to_h5(np.asarray(lane, np.float64), y_off), log)]
         pit = pr.d.get("pit") or (pr.d.get("track") or {}).get("pit") or {}
         if len(pit.get("lane") or []) > 3 and len(pit.get("stalls") or []) > 3:
             sets["wall"] = [walls.open_pit_counter(sets["wall"][0], to_h5(np.asarray(pit["lane"], np.float64), y_off),
@@ -271,7 +280,8 @@ def build(pr, out_dir, log=print):
     ways = np.concatenate([line, to_h5(np.asarray(lane, np.float64), y_off)]) if len(lane) > 3 else line
     if have:
         sets["apron"].append(seal.strips(np.concatenate(have), ways, log))
-        sets["grass"].append(seal.strips(np.concatenate(have + [sets["apron"][-1]]), ways, log, ledge=True))
+        sets["grass"].append(seal.strips(np.concatenate(have + [sets["apron"][-1]]), ways, log, slit=True))
+        sets["grass"].append(seal.strips(np.concatenate(have + [sets["apron"][-1], sets["grass"][-1]]), ways, log, ledge=True))
     out = {}
     for k, lst in sets.items():
         P = np.concatenate([x for x in lst if len(x)]) if any(len(x) for x in lst) else np.zeros((0, 3, 3))
@@ -281,7 +291,7 @@ def build(pr, out_dir, log=print):
     if not len(out["road_t"]):
         raise RuntimeError("no racing-surface collision: give the road meshes the 'Racing surface' type (Surfaces step)")
     ground_y = np.concatenate([out[k + "_v"][:, 1] for k in ("road", "apron") if len(out[k + "_v"])])
-    if ground_y.max() > 95 or ground_y.min() < -95:
+    if not tall and (ground_y.max() > 95 or ground_y.min() < -95):
         raise RuntimeError(f"the drivable surfaces span {ground_y.min():.0f}..{ground_y.max():.0f} m: more than Heat 5's terrain ray "
                            f"reaches (y -100..100)")
     ymin = max(float(ground_y.min()) - 15.0, -98.0)
@@ -293,7 +303,7 @@ def build(pr, out_dir, log=print):
         out["plane_t"] = out["plane_t"][:, [0, 2, 1]]
     os.makedirs(out_dir, exist_ok=True)
     np.savez_compressed(os.path.join(out_dir, "collision.npz"), **out)
-    meta = dict(y_off=y_off, terrain_fill_tris=int(n_fill), catch_plane_y=round(ymin, 2), stray=stray, levels=levels or [])
+    meta = dict(y_off=y_off, terrain_fill_tris=int(n_fill), catch_plane_y=round(ymin, 2), stray=stray, levels=levels or [], **({"ground_top": float(np.ceil(allv[:, 1].max() + 10.0))} if tall else {}))
     json.dump(meta, open(os.path.join(out_dir, "collision.json"), "w"), indent=1)
     log(f"  y offset {y_off:+.1f} m, visual-terrain grass {n_fill} tris, catch plane y {ymin:.1f}")
     return meta
@@ -572,16 +582,87 @@ def _put_back(col, new, edge, room):
     return added
 
 
-def shrink_grass(out_dir, max_verts, log=print):
+def ways_of(pr, out_dir):
+    """Racing line + pit lane in the game's frame, for a collision already built (its height offset is in collision.json)"""
+    with open(os.path.join(out_dir, "collision.json"), encoding="utf-8") as f:
+        y_off = float(json.load(f).get("y_off") or 0.0)
+    lines = [(pr.d.get("line") or {}).get("points") or [], (pr.d.get("pit") or {}).get("lane") or []]
+    lines = [to_h5(np.asarray(q, np.float64)[:, :3], y_off) for q in lines if len(q) > 3]
+    return np.concatenate(lines) if lines else None
+
+
+GRASS_NEAR, GRASS_FAR = 16.0, 60.0       # m from the racing line / pit lane: finer cells up to here, coarser from there on
+
+
+def _reseal(col, new, ways, room, log=print):
+    """Joining the grass over cells opens gaps in the verge beside the track, and the strips that closed the source's own ones
+    (seal.strips) are grass themselves and went with it (Nordschleife 24h: 310 m of slits within 12 m of the line again). First the
+    original triangles that are bare now, then new strips -> vertices added, at most `room`; where a car gets to first, nearest first."""
+    from scipy.spatial import cKDTree
+    from . import reach, seal
+    L = np.asarray(ways, np.float64)
+    tree = cKDTree(L[:, [0, 2]])
+    solid = reach.Walls(col["wall_v"], col["wall_t"]) if len(col.get("wall_t", ())) else None
+    have = [col[q + "_v"][col[q + "_t"]] for q in ("road", "berm", "apron") if len(col.get(q + "_t", ()))]
+    have, added = have + [v[t] for v, t in new.values() if len(t)], 0
+
+    def order(c):
+        """nearest to the track first; what lies behind a wall no car gets to: last"""
+        far, j = tree.query(c[:, [0, 2]])
+        if solid is not None and len(c):
+            a = L[j] + [0, 0.5, 0]
+            d = c + [0, 0.5, 0] - a
+            m = np.maximum(np.linalg.norm(d, axis=1), 1e-6)
+            far = far + np.where(solid.first(a, d / m[:, None], float(m.max())) < m, 1000.0, 0.0)
+        return np.argsort(far, kind="stable")
+
+    def add(S):
+        nonlocal added
+        v, t = face_up(*_weld(S))
+        V, T = new["grass"]
+        new["grass"] = (np.concatenate([np.reshape(V, (-1, 3)), v]).astype(np.float32), np.concatenate([np.reshape(T, (-1, 3)), t + len(V)]).astype(np.int32))
+        have.append(S)
+        added += len(v)
+    old = [col[k + "_v"][col[k + "_t"]].astype(np.float64) for k in ("grass", "sand") if len(col.get(k + "_t", ()))]
+    if have and old:
+        P = np.concatenate(old)
+        P = P[tree.query(P.mean(1)[:, [0, 2]])[0] < GRASS_NEAR]
+        cover, bare = seal.Cover(np.concatenate(have).astype(np.float64)), np.zeros(len(P), bool)
+        for w in ((1 / 3, 1 / 3, 1 / 3), (0.6, 0.2, 0.2), (0.2, 0.6, 0.2), (0.2, 0.2, 0.6)):
+            bare |= np.isnan(cover.near(np.einsum("nij,i->nj", P, np.array(w)), 1.5))
+        P = P[bare]
+        P = P[order(P.mean(1))][:max(room, 0) // 6]             # at most half the room: loose triangles have three corners each
+        if len(P):
+            add(P)
+            log(f"  ground: {len(P)} of the verge's own triangles put back where the lighter grass left it open")
+    for kind in ("slit", "crack", "ledge"):
+        S = seal.strips(np.concatenate(have).astype(np.float64), ways, log, **({} if kind == "crack" else {kind: True})) if have else []
+        fits = max(room - added, 0) // 4 * 2                     # a strip is two triangles on four corners
+        if fits < len(S):
+            half = len(S) // 2                                   # seal.strips: every first triangle, then every second one
+            i = order(S[:half].mean(1))[:fits // 2]
+            S = np.concatenate([S[i], S[i + half]])
+        if len(S):
+            add(S)
+    return added
+
+
+def shrink_grass(out_dir, max_verts, log=print, ways=None):
     """Grass + sand collision cut down to max_verts (together, + the 4 catch-plane verts the builder merges in) by vertex clustering,
     so the collision fits a base track's colliders. Grass is the least exact surface (off the racing line, cars only roll over it);
-    road, berms, apron and walls are never touched. The cell grows until it fits (log says how coarse it got). Rewrites collision.npz."""
+    road, berms, apron and walls are never touched. The cell grows until it fits (log says how coarse it got). Rewrites collision.npz.
+    ways (racing line + pit lane, game frame): six times finer cells beside them, three times coarser ones far away."""
     p = os.path.join(out_dir, "collision.npz")
     col = dict(np.load(p))
     n0 = len(col["grass_v"]) + len(col["sand_v"])
     if n0 + 4 <= max_verts:
         return 0.0
     cell, edge = 0.25, {k: _road_edge(col, k) for k in ("grass", "sand")}
+    dist = None
+    if ways is not None and len(ways) > 3:
+        from scipy.spatial import cKDTree
+        kd = cKDTree(np.asarray(ways, np.float64)[:, [0, 2]])
+        dist = {k: kd.query(col[k + "_v"][:, [0, 2]])[0] for k in ("grass", "sand") if len(col[k + "_v"])}
     while True:
         new = {}
         for k in ("grass", "sand"):
@@ -593,6 +674,10 @@ def shrink_grass(out_dir, max_verts, log=print):
             # 1.7 m and left a strip without ground beside it (Le Mans: over 3 km of the lap)
             fine = min(cell, max(0.5, cell / 7))
             key = np.c_[np.floor(V / cell), np.zeros(len(V))].astype(np.int64)
+            if dist:
+                fine = min(fine, max(0.5, cell / 6))
+                for tier, use, size in ((2, dist[k] < GRASS_NEAR, min(cell, max(0.5, cell / 6))), (3, dist[k] > GRASS_FAR, cell * 3)):
+                    key[use] = np.c_[np.floor(V[use] / size), np.full(int(use.sum()), tier)].astype(np.int64)
             key[edge[k]] = np.c_[np.floor(V[edge[k]] / fine), np.ones(int(edge[k].sum()))].astype(np.int64)
             _, inv, cnt = np.unique(key, axis=0, return_inverse=True, return_counts=True)
             inv = inv.ravel()
@@ -605,14 +690,16 @@ def shrink_grass(out_dir, max_verts, log=print):
             used, NT = np.unique(NT, return_inverse=True)
             new[k] = face_up(NV[used].astype(np.float32), NT.reshape(-1, 3).astype(np.int32))
         n = sum(len(v) for v, _ in new.values())
-        if n + 4 <= max_verts * 0.95:                       # the rest is for _put_back
+        if n + 4 <= max_verts * (0.88 if dist else 0.95):                       # the rest is for _put_back
             break
         cell *= 1.15
-    n += _put_back(col, new, edge, max_verts - 4 - n)
+    n += _put_back(col, new, edge, max_verts - 4 - n - (int(max_verts * 0.07) if dist else 0))
+    if dist:
+        n += _reseal(col, new, ways, max_verts - 4 - n, log)
     for k, (V, T) in new.items():
         col[k + "_v"], col[k + "_t"] = V, T
     np.savez_compressed(p, **col)
-    log(f"  grass collision simplified to fit the base track: {n0} -> {n} verts (cells {cell:.2f} m; road, berms, apron, walls untouched)")
+    log(f"  grass collision simplified to fit the base track: {n0} -> {n} verts (cells {cell:.2f} m{", six times finer beside the track" if dist else ""}; road, berms, apron, walls untouched)")
     return cell
 
 

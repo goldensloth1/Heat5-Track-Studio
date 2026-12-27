@@ -42,6 +42,7 @@ def _width(h):
 
 # --- barriers by what is drawn, whatever their name -------------------------------------------------------------------------------------
 LEAST, LONG, SEE = 1.8, 12.0, (0.0, 1.0, 2.0, 3.0, 4.5, 6.0, 8.0, 10.0, 12.0, 15.0)     # m off the line; m of lap; the rays' stations
+WAVE = 0.3           # m: the height of one fold of a guard rail
 ALONG = 1.5                                                                             # m between two looks
 
 
@@ -69,12 +70,17 @@ def missing(P, W, ground, line, lane=(), stalls=(), log=print):
     f = np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0])
     # steeper than 60 degrees, as the collision takes ground: an earth bank of 45 degrees drawn with a shader that does not say
     # grass counted as a barrier, and a wall 1.3 m high stood in the slope cars can run up
-    P = P[np.abs(f[:, 1]) < 0.5 * np.linalg.norm(f, axis=1)]
+    ny = np.abs(f[:, 1]) / np.maximum(np.linalg.norm(f, axis=1), 1e-12)
+    # the corrugated steel of a guard rail is all faces of 45 degrees, a few cm high (Laguna Seca, Estoril)
+    wavy = P[(ny < 0.5) | ((ny < 0.85) & (np.ptp(P[:, :, 1], axis=1) < WAVE))]
+    P = P[ny < 0.5]
     G = near(ground, SEE[-1] + 2)
-    if not len(P) or not len(G):
+    if not len(wavy) or not len(G):
         return none
+    if not len(P):
+        P = np.array([[[1e6, 0, 0], [1e6, 1, 0], [1e6, 0, 1.0]]])                  # nothing upright: only rails to look for
     W = near(np.asarray(W, np.float64).reshape(-1, 3, 3), SEE[-1] + 2) if len(W) else none
-    seen, have = (Walls(x.reshape(-1, 3), np.arange(len(x) * 3).reshape(-1, 3)) for x in (P, W))
+    seen, have, rail = (Walls(x.reshape(-1, 3), np.arange(len(x) * 3).reshape(-1, 3)) for x in (P, W, wavy))
     g = Cover(G)
     side = left_of(tangents(R)) * [1.0, 0.0, 1.0]
     side /= np.maximum(np.linalg.norm(side, axis=1), 1e-9)[:, None]
@@ -108,7 +114,12 @@ def missing(P, W, ground, line, lane=(), stalls=(), log=print):
         v1, v2 = first(seen, 0.35), first(seen, 0.7)
         v = np.maximum(v1, v2)
         with np.errstate(invalid="ignore"):
-            go = np.isfinite(v) & (np.abs(v1 - v2) < 0.6) & (d > v + 1.0) & (v >= LEAST)
+            ok = np.isfinite(v) & (np.abs(v1 - v2) < 0.6)
+            if len(wavy) != len(P) or P[0, 0, 0] == 1e6:                                       # straight up as a whole: a slope of 45 degrees is not
+                w1, w2 = first(rail, 0.35), first(rail, 0.7)
+                b = ~ok & np.isfinite(w1) & np.isfinite(w2) & (np.abs(w1 - w2) < 0.15)
+                v, ok = np.where(b, np.maximum(w1, w2), v), ok | b
+            go = ok & (d > v + 1.0) & (v >= LEAST)
         at = R + side * sg * np.where(np.isfinite(v), v, 0.0)[:, None]
         at[:, 1] = [np.interp(x, SEE, y) for x, y in zip(np.where(np.isfinite(v), v, 0.0), np.stack(Y, 1))]
         go &= k.query(at[:, [0, 2]])[0] > LEAST - 0.1                    # another part of the lap

@@ -19,6 +19,7 @@ import re
 
 import numpy as np
 
+from ... import aclayers as AL
 from ...core import scene as S
 from ...core import tsm
 from ...legacy import ac_importer_v1 as V1
@@ -110,6 +111,30 @@ class _Fake:
 LOOSE = ("DIRT", "GRAVEL", "SAND", "GRASS")          # surfaces a dirt track's racing line can run on
 
 
+def one_visit(lane, line, stalls, step, near=3.0, tail=60.0):
+    """A pit lane recorded on past the pit exit (Joesville: 220 m of pit road, then a whole lap on the racing line): only the stretch
+    beside the stalls (or the longest one) away from the line, with `tail` m on the line before and after it. -> points or None"""
+    from scipy.spatial import cKDTree
+    if len(lane) < 20 or len(line) < 20:
+        return None
+    d = cKDTree(line[:, [0, 2]]).query(lane[:, [0, 2]])[0]
+    off = np.where(d > near)[0]
+    if not len(off):
+        return None
+    runs = [r for r in np.split(off, np.where(np.diff(off) * step > tail)[0] + 1) if d[r].max() > 6.0]
+    if not runs:
+        return None
+    if len(stalls):
+        t = cKDTree(np.asarray(stalls, float)[:, [0, 2]])
+        r = min(runs, key=lambda r: float(np.median(t.query(lane[r][:, [0, 2]])[0])))
+    else:
+        r = max(runs, key=len)
+    k = int(tail / step)
+    a, b = max(r[0] - k, 0), min(r[-1] + k + 1, len(lane))
+    # only where a lot goes: a slip road along the line for 200 m is part of a normal pit lane
+    return lane[a:b] if (len(lane) - (b - a)) * step > 250.0 and (r[-1] - r[0]) * step > 60.0 else None
+
+
 def pit_lane_ai(d, lbase, sub, log):
     """The pit lane of <layout>/<sub>/pit_lane.ai, also when the fast_lane.ai beside it is empty"""
     from ... import geometry as G
@@ -121,6 +146,10 @@ def pit_lane_ai(d, lbase, sub, log):
         qq, _, tl = G.resample(q, 3.0, False)
         d["pit"]["lane"] = np.round(qq, 3).tolist()
         log(f"pit lane: {len(qq)} points, {tl:.0f} m")
+        cut = one_visit(qq, np.asarray(d["line"].get("points") or np.zeros((0, 3)), float), [s["p"] for s in d["pit"].get("stalls") or []], 3.0)
+        if cut is not None:
+            d["pit"]["lane"] = np.round(cut, 3).tolist()
+            log(f"pit lane: {(len(qq) - len(cut)) * 3} m of it run on along the racing line past the pit exit: left out")
     else:
         log(f"{sub}/pit_lane.ai holds no line")
 
@@ -399,6 +428,7 @@ def import_ac(store, folder, layout=None, log=print):
             texref[t["name"]] = store.put("tex", data, ext)
             tex_by_name.setdefault(t["name"], texref[t["name"]])
         mat_ids = []
+        raw = {t["name"]: t.get("data") for t in k["textures"]}
         for mat in k["materials"]:
             mid = S.stable_id("mat", f, mat["name"])
             tex = {}
@@ -412,6 +442,7 @@ def import_ac(store, folder, layout=None, log=print):
             B.add_material(S.material(mid, mat["name"], blend=blend_of(mat), shader=mat["shader"], tex=tex, props=props,
                                       src={"kind": "kn5", "file": f, "name": mat["name"]},
                                       tags={"depthMode": mat.get("depthMode"), "props_vec": mat.get("props_vec") or {},
+                                            **({"sheet": AL.sheet_mean(raw, mat)} if AL.is_sheet(raw, mat) else {}),       # mean of the variation picture; the 3D view draws it as the build does
                                             "tex_names": {s: v[1] for s, v in mat["textures"].items()},
                                             "v1_key": f"{os.path.splitext(f)[0]}::{mat['name']}"}))
             mat_ids.append(mid)

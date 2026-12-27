@@ -224,6 +224,11 @@ def x02(c):
         lat = np.einsum("ij,ij->i", (q - P[k])[:, [0, 2]], lft[k][:, [0, 2]])
         return np.abs(lat) - np.where(lat > 0, wide[k, 0], wide[k, 1])
     lane = np.asarray(lane, float).reshape(-1, 3)
+    ds = np.r_[0.0, np.linalg.norm(np.diff(lane, axis=0), axis=1)]
+    away = max(float(ds[outside(lane) > 1.0].sum()), float(ds[tree.query(lane[:, [0, 2]])[0] > 8.0].sum()))
+    if 0 < away < 90.0 and ds.sum() > 2 * away:                     # Top Gear test track: 60 m into a yard and back, no room for a field
+        return [_f(_r("X-02"), f"the pit lane is off the track for {away:.0f} m only: a field of cars has no room there",
+                   fix={"kind": "auto", "op": "lane_where_free", "label": "make a pit lane where there is room"})]
     if (outside(lane) > 1.0).any() or np.hypot(*(lane[0] - lane[-1])[[0, 2]]) > 60 and len(lane) < 0.8 * len(P):
         return
     st = np.asarray([x["p"] for x in (c.track.get("pit") or {}).get("stalls") or [] if x.get("p")], float).reshape(-1, 3)
