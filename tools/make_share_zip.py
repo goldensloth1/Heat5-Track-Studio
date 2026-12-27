@@ -56,6 +56,8 @@ def main():
         for full, rel in members():
             z.write(full, TOP + "/" + rel.replace(os.sep, "/"))
             n += 1
+            if not os.path.dirname(rel):                        # the top folder's files a second time: studio/__init__.py finish_update()
+                z.write(full, TOP + "/setup/root/" + rel)
     # self-check: nothing private, everything needed
     names = zipfile.ZipFile(out).namelist()
     bad = [x for x in names if any(s in x.lower() for s in ("/projects/", "/work/", "/runtime/", "/tests/", "__pycache__", "selftest.py"))]

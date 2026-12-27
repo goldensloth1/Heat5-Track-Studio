@@ -187,8 +187,11 @@ def build(pr, did, gp, out_dir, version, log=print):
         lines += ["# as many cars as the pit lane and the start have room for (H5 Core's own setting)", f"max_cars = {fm}"]
     gs = float((gp.get("checks") or {}).get("gear_scale") or 1.0)
     gs = float((pr.d.get("settings") or {}).get("gear_scale") or gs)          # the user's own (Track details > Gearing)
-    if abs(gs - 1.0) > 1e-4 and not dirt:           # H5 Core has no such setting for the Dirt series
-        lines += [f"# gearing for this track's top speed: the base track's final drive x {gs:.4f} (H5 Core's own settings)"] + gear_lines(did, gs)
+    if abs(gs - 1.0) > 1e-4 and not dirt:           # the Dirt series brings its own setups
+        # not H5 Core's rear_end.<series>: that reaches the AI cars only, the player kept the base's final drive (1.0.6 - 1.0.18)
+        lines += ["# gearing for this track's top speed: the base track's final drive times this, for the player's car and the AI; applied by",
+                  "# H5TrackLoader\\plugins\\H5TrackStudio.TrackAI.dll, for this track only (a setup you saved yourself stays as it is)",
+                  f"setup.gear_scale = {gs:.4f}"]
     ck = gp.get("checks") or {}
     if ck.get("base_lap_m") and ck.get("base_cup_lap") and ck.get("cup_lap") and not 0.8 <= ck["base_lap_m"] / gp["lap_m"] <= 1.25:
         lines += ["# this lap against the base track's: laps on a tank and on a set of tires, and the lap time the speed rating (Auto",
@@ -241,19 +244,6 @@ def laps_recorded(d):
     distance, the recorded ones have to be this track's own, or the player's tank runs dry long before the pit plan says."""
     v = (d.get("settings") or {}).get("laps_recorded")
     return [f"laps.recorded = {float(v):.4f}"] if v else []
-
-
-def gear_lines(did, scale):
-    """rear_end.<series> / ai_rear_end.<series> for slot.txt: H5 Core's H5TL.Plugins (1.3.10 or newer) puts them in the setups."""
-    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "h5_gears.json"), encoding="utf-8") as f:
-        base = json.load(f)[did]
-    out = []
-    for series in ("Cup", "Xfinity", "Truck"):
-        player, ai = base[series]
-        out.append(f"rear_end.{series} = {player * scale:.3f}")
-        if ai != player:
-            out.append(f"ai_rear_end.{series} = {ai * scale:.3f}")
-    return out
 
 
 def own_art(pr, ui_dir, log=print):

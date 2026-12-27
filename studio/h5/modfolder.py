@@ -69,20 +69,20 @@ def check(sab, ui_dir):
 
 
 def needs_plugin(kv):
-    """slot.txt lines only our plugin can apply. Gearing and field size are H5 Core's own settings (rear_end.*, max_cars): no code.
+    """slot.txt lines only our plugin can apply. Field size is H5 Core's own setting (max_cars): no code.
     Most tracks ship no dll."""
-    return [k for k in kv if k.startswith("ai.") or k in ("laps.scale", "laptime.scale", "night_lights", "dirt_track", "two_level", "ground_top", "line_search", "pit_mirror", "pit_box_off")]
+    return [k for k in kv if k.startswith("ai.") or k in ("laps.scale", "laptime.scale", "night_lights", "dirt_track", "two_level", "ground_top", "line_search", "pit_mirror", "pit_box_off", "setup.gear_scale")]
 
 
 def core_reads_settings(game):
-    """Does the H5 Core in this game folder know rear_end / max_cars lines (H5TL.Plugins 1.3.10+)? None = no H5 Core found.
+    """Does the H5 Core in this game folder know max_cars lines (H5TL.Plugins 1.3.10+)? None = no H5 Core found.
     Its setting names are in the dll's string heap."""
     try:
         with open(os.path.join(game or "", "H5TrackLoader", "H5TL.Plugins.dll"), "rb") as f:
             data = f.read()
     except OSError:
         return None
-    return all(w.encode("utf-16-le") in data for w in ("rear_end", "max_cars"))
+    return all(w.encode("utf-16-le") in data for w in ("max_cars",))
 
 
 def mod_name(kv, fallback):
@@ -206,7 +206,7 @@ INSTALL      needs H5 Core. Heat 5 Mod Manager: Mods Folder... > Add zip (this z
 CAREER       it takes a free race in the regulation seasons by itself. To choose the race (or when a season is full):
              Mod Manager > Career Tracks..., pick the season, choose this track for a race, Save, start a new season.
              It is in Championship's track list and Race Now too.
-H5 CORE      {'this track sets its ' + ' and '.join(x for x, on in (('gearing', any(k.startswith('rear_end') for k in kv)), ('field size', 'max_cars' in kv)) if on) + ' in slot.txt: use an up-to-date H5 Core (H5TL.Plugins 1.3.10 or newer).' if any(k.startswith('rear_end') or k == 'max_cars' for k in kv) else 'any version with the Mods folder.'}
+H5 CORE      {'this track sets its field size in slot.txt: use an up-to-date H5 Core (H5TL.Plugins 1.3.10 or newer).' if 'max_cars' in kv else 'any version with the Mods folder.'}
 {('NIGHT        two tracks in the game from this one mod: ' + name + ' (day) and ' + kv_n['name'] + '.' + chr(10) + ' ' * 13
   + 'Pick either one in Race Now.' + chr(10)) if kv_n else ''}SWITCH OFF   untick it in the Mod Manager's Mods Folder window (H5 Core takes the track out at the next start).
 UNINSTALL    delete its folder from <NASCAR Heat 5>\\Mods.
@@ -214,7 +214,7 @@ UNINSTALL    delete its folder from <NASCAR Heat 5>\\Mods.
 Notes
 - Converted from {srcname} ({os.path.basename(src.get('path', '') or '')}) with Heat 5 Track Studio, built inside Heat 5's
   {base_name} track (its physics, AI and race settings). The track art belongs to its original authors: personal use only.
-- {('What H5 Core has no setting for (passing, AI grip, laps on a tank, floodlights at night, stock cars on dirt) is applied by H5TrackLoader\\plugins\\H5TrackStudio.TrackAI.dll for this track only; '
+- {('What H5 Core has no setting for (gearing for your car and the AI, passing, AI grip, laps on a tank, floodlights at night, stock cars on dirt) is applied by H5TrackLoader\\plugins\\H5TrackStudio.TrackAI.dll for this track only; '
     'it leaves other tracks alone.') if ai_lines else 'No plugin dll: everything is a plain file or an H5 Core setting.'}
 """
     ztmp = zp + ".tmp"
@@ -228,9 +228,8 @@ Notes
         z.writestr(f"{name}/README.txt", readme.replace("\n", "\r\n"), zipfile.ZIP_DEFLATED)
         z.writestr(f"{name}/manifest.json", json.dumps(manifest, indent=1), zipfile.ZIP_DEFLATED)
     fsutil.replace(ztmp, zp)
-    if any(k.startswith("rear_end") or k == "max_cars" for k in kv) and core_reads_settings(paths.get("h5_game_dir")) is False:
-        log("  WARNING: the H5 Core in your game is too old for this track's gearing"
-            + (" and field size" if "max_cars" in kv else "") + ": update H5 Core (H5TL.Plugins 1.3.10 or newer), or they are ignored")
+    if "max_cars" in kv and core_reads_settings(paths.get("h5_game_dir")) is False:
+        log("  WARNING: the H5 Core in your game is too old for this track's field size: update H5 Core (H5TL.Plugins 1.3.10 or newer), or it is ignored")
     # earlier builds of this track: a zip under an older name (the track was renamed) or a folder from before 2026-12-22
     for old in find_built(out_dir, tid):
         if old["zip"] and os.path.normcase(old["zip"]) == os.path.normcase(zp):

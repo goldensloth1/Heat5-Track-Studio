@@ -137,13 +137,17 @@ function Update-Studio {
             if (Test-Path $dst) { Remove-Item -LiteralPath $dst -Recurse -Force }
             Copy-Item -LiteralPath (Join-Path $src $d) -Destination $dst -Recurse -Force
         }
-        Get-ChildItem -LiteralPath $src -File | ForEach-Object {
-            $dst = Join-Path $root $_.Name
-            try { Copy-Item -LiteralPath $_.FullName -Destination $dst -Force -ErrorAction Stop }
+        # version.txt goes last: an update that breaks off is done again at the next start.
+        # ($f, not $_: inside a catch $_ is the error. 1.0.0 - 1.0.18 lost the exe that way: studio/__init__.py puts that right)
+        $files = @(Get-ChildItem -LiteralPath $src -File | Where-Object { $_.Name -ne "version.txt" }) + @(Get-Item -LiteralPath (Join-Path $src "version.txt"))
+        foreach ($f in $files) {
+            $dst = Join-Path $root $f.Name
+            try { Copy-Item -LiteralPath $f.FullName -Destination $dst -Force -ErrorAction Stop }
             catch {
                 # the running launcher exe can't be overwritten, but it can be renamed: the .old copy is deleted at the next start
                 Move-Item -LiteralPath $dst -Destination "$dst.old" -Force
-                Copy-Item -LiteralPath $_.FullName -Destination $dst -Force
+                try { Copy-Item -LiteralPath $f.FullName -Destination $dst -Force -ErrorAction Stop }
+                catch { Move-Item -LiteralPath "$dst.old" -Destination $dst -Force; throw }
             }
         }
         Say "Updated to $new." Green

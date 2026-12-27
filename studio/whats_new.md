@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.19
+
+The update itself, and the gears of your own car.
+
+- **Fixed: updates broke off when the studio was started with `Heat 5 Track Studio.exe`.** The new files arrived, but the exe disappeared from the folder and
+  the old version number stayed. This version finishes such an update by itself. **Is your exe gone? Start `Heat 5 Track Studio.bat` in the same folder once:**
+  it brings the exe back. Projects and finished tracks were never touched.
+- **Fixed: your car kept the base track's gears** on tracks that need other ones; only the AI cars got them. On short tracks you were geared too long, on fast
+  ones you ran into the rev limiter. Your car and the AI now get the same. **Build a track again** to get this. A setup you saved yourself stays as it is.
+- What's new also comes up after an update when you have no projects yet.
+
 ## 1.0.18
 
 Pit road again, and you see what an update brings. Build a track again to get the pit road fixes.

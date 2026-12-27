@@ -86,6 +86,9 @@ OPEN = {}                   # id -> Project (opened for writing, lock held)
 _OPEN_LOCK = threading.Lock()
 
 
+USED_BEFORE = os.path.exists(os.path.join(paths.APP_DIR, "library_cache.json"))      # at the start: this PC has run a studio before
+
+
 def projects_dir():
     return paths.get("projects_dir")
 
@@ -828,7 +831,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"version": __version__, "projects_dir": projects_dir(), "check": paths.check(), "paths": paths.summary()})
         if a == ["whats_new"]:
             from . import whatsnew as WN
-            return self._send(200, WN.view(bool(paths._saved()) or bool(project_cards())))
+            return self._send(200, WN.view(USED_BEFORE or bool(paths._saved()) or bool(project_cards())))
         if a == ["projects"]:
             return self._send(200, project_cards())
         if a == ["library"]:
