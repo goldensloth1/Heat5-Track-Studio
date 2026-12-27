@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.0.18
+
+Pit road again, and you see what an update brings. Build a track again to get the pit road fixes.
+
+- **Fixed: the crew's pit boxes stood on the cars** on tracks whose pits are on the other side than on the Heat 5 track they are built on (pits on the right
+  on a base with pits on the left, or the other way round). Boxes, crew and fuel side are now on the right side. **Tracks like that have to be built again.**
+- **Pit boxes that can't stand where the game puts them are left out:** those that would reach into a car parked beside a bend, onto the race track or
+  into the way down pit road, and those inside a building. The crew still works there. The small plugin is 2.13.0.
+- **More room beside the parked cars.** On some tracks one stall further back than the rest brought the whole field within half a metre of the
+  parked cars, and on narrow pit roads it did not move over to the free side. Both are fixed.
+- **Cars parked too close to a wall** or on the edge of the race track move up to 3 m along the row, or their stall is left out.
+- **Pit road beside the track with the boxes in between** (short ovals): the row starts further on, where the cars coming in no longer cut across it.
+- **The way out of the pits** keeps off the wall: on a few tracks the AI's line and lane ran so close to it there that every car leaving the pits rubbed along it.
+- **A sharp turn on the way out** is driven round: AI cars cut across the grass there and hit the wall on the other side of the track.
+- **Things parked on pit road** (scooters, carts, crates) no longer stop the field: their tops counted as ground, and every car pushed against them.
+- **The pace car** no longer stands beside a sharp turn of pit road.
+- Still open: on a few tracks with a very narrow or twisting pit road (tight street circuits above all) cars can still touch walls or queue.
+- **New: What's new.** After the studio has updated itself it shows the notes once: this version's and those of every version before it.
+- The version number at the top right of the home page is now a button: it opens the notes of this version and all the ones before.
+
 ## 1.0.17
 
 Pit road. Build a track again to get these; import it again where a line says so. Checked in built tracks and in offline races with full fields, not yet

@@ -18,6 +18,9 @@
 // 2.6.0 (2026-12-24): "night_lights = 1" (a night race): TimeOfDayToggle.do_awake prefix. The scene's night objects are replaced by
 // five directional lights like those of Heat 5's own night tracks (which light layer 27), and materials named "...~lamp" glow at night.
 // 2.8.0 (2026-12-25): "two_level = x z r; ...": both roads work where a lap crosses over itself (figure eights, bridges).
+// 2.13.0 (2026-12-26): "pit_box_off = x z; ...": pit boxes that would stand on a car, on the road or in a building are not drawn.
+// 2.12.0 (2026-12-26): "pit_mirror = 1 / 0": the stalls are on the right / left of pit road and the base track's on the other side: the
+// player's pit crew works from there (the game's own mirrorPitBoxes switch, which came with the base).
 // 2.11.0 (2026-12-26): "line_search = 1": AI cars turned round after the pits where the pit road leaves out a corner that turns back (Spa).
 // 2.10.0 (2026-12-26): "ground_top = y": a track with more than 190 m of climb (Nordschleife: 293 m). Heat 5 looks for the ground from y = 100 down
 // to y = -100 only; on such a track the ray starts at y instead.
@@ -50,8 +53,8 @@ using UnityEngine;
 using Physics = D2DConvertedDataWarehouse.Physics;
 
 // H5 Core: when two mods bring different copies of a loader dll, the newest version wins (raise it with every change)
-[assembly: AssemblyVersion("2.11.0.0")]
-[assembly: AssemblyFileVersion("2.11.0.0")]
+[assembly: AssemblyVersion("2.13.0.0")]
+[assembly: AssemblyFileVersion("2.13.0.0")]
 
 namespace H5TrackStudio.TrackAI
 {
@@ -86,9 +89,9 @@ namespace H5TrackStudio.TrackAI
                 if (game == null)
                     game = Path.GetDirectoryName(Path.GetDirectoryName(dir));
                 s_tracks = Path.Combine(game, Path.Combine("NASCARHeat5_Data", Path.Combine("StreamingAssets", Path.Combine("PC", Path.Combine("AssetBundles", "Tracks")))));
-                Log("H5 Track Studio AI 2.11.0 starting, tracks folder " + s_tracks);
-                bool ai_ = Any("ai."), laps_ = Any("laps.scale") || Any("laptime."), field_ = Any("field_max"), gear_ = Any("setup.gear_scale"), night_ = Any("night_lights"), dirt_ = Any("dirt_track"), two_ = Any("two_level") || Any("ground_top"), line_ = Any("line_search");
-                if (!ai_ && !laps_ && !field_ && !gear_ && !night_ && !dirt_ && !two_ && !line_)
+                Log("H5 Track Studio AI 2.13.0 starting, tracks folder " + s_tracks);
+                bool ai_ = Any("ai."), laps_ = Any("laps.scale") || Any("laptime."), field_ = Any("field_max"), gear_ = Any("setup.gear_scale"), night_ = Any("night_lights"), dirt_ = Any("dirt_track"), pitm_ = Any("pit_mirror"), boxo_ = Any("pit_box_off"), two_ = Any("two_level") || Any("ground_top"), line_ = Any("line_search");
+                if (!ai_ && !laps_ && !field_ && !gear_ && !night_ && !dirt_ && !two_ && !line_ && !pitm_ && !boxo_)
                 {
                     Log("no installed track needs this plugin - nothing hooked");
                     return;
@@ -102,6 +105,10 @@ namespace H5TrackStudio.TrackAI
                     Alone("dirt", delegate { DirtTracks.HookDirt(h); });
                 if (two_)
                     Alone("levels", delegate { Levels.HookLevels(h); });
+                if (pitm_)
+                    Alone("pit crew side", delegate { PitSide.HookPitSide(h); });
+                if (boxo_)
+                    Alone("pit boxes", delegate { PitBoxOff.HookBoxes(h); });
                 if (line_)
                     Alone("line", delegate { LinePlace.HookLine(h); });
                 if (ai_ && m != null && m.ReturnType == typeof(void))
@@ -151,6 +158,106 @@ namespace H5TrackStudio.TrackAI
             catch (Exception e)
             {
                 Log("install failed: " + e);
+            }
+        }
+
+        internal static class PitBoxOff
+        {
+            // slot.txt pit_box_off = "x z; x z": the pit boxes whose middle is there are not drawn. Banners and the pit crew stay
+            static string s_id;
+            static List<Vector2> s_at = new List<Vector2>();
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            internal static void HookBoxes(Harmony h)
+            {
+                MethodInfo m = typeof(MGI.Pitboxes.MGIPitboxDrawer).GetMethod("AddPitbox", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                if (m == null)
+                {
+                    Log("AddPitbox not found - all pit boxes stay");
+                    return;
+                }
+                h.Patch(m, new HarmonyMethod(typeof(PitBoxOff).GetMethod("BeforeAdd", BindingFlags.Static | BindingFlags.NonPublic)));
+                Log("hooked MGIPitboxDrawer.AddPitbox (pit boxes left out)");
+            }
+
+            static bool BeforeAdd(MGI.Pitboxes.PitboxGraphics __0, Matrix4x4 __1)
+            {
+                try
+                {
+                    string id = CurrentTrack();
+                    if (id != s_id)
+                    {
+                        s_id = id;
+                        s_at.Clear();
+                        string t = SlotValue(id, "pit_box_off");
+                        foreach (string p in (t ?? "").Split(';'))
+                        {
+                            string[] q = p.Trim().Split(' ');
+                            float x, z;
+                            if (q.Length == 2 && float.TryParse(q[0], NumberStyles.Float, CultureInfo.InvariantCulture, out x)
+                                && float.TryParse(q[1], NumberStyles.Float, CultureInfo.InvariantCulture, out z))
+                                s_at.Add(new Vector2(x, z));
+                        }
+                        if (s_at.Count > 0)
+                            Log(id + ": " + s_at.Count + " pit boxes left out");
+                    }
+                    for (int i = 0; i < s_at.Count; i++)
+                    {
+                        float dx = __1.m03 - s_at[i].x, dz = __1.m23 - s_at[i].y;
+                        if (dx * dx + dz * dz < 1f)
+                        {
+                            if (__0 != null)
+                                MGI.Pitboxes.PitboxLoader.ReleasePitboxGraphics(__0);
+                            return false;
+                        }
+                    }
+                }
+                catch { }
+                return true;
+            }
+        }
+
+        internal static class PitSide
+        {
+            // slot.txt pit_mirror = 1 / 0: ITrackInfo.mirrorPitBoxes of this track (pit crew animation, its cameras, the fuel side of the car)
+            static readonly Dictionary<string, int> s_side = new Dictionary<string, int>();
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            internal static void HookPitSide(Harmony h)
+            {
+                MethodInfo m = null;
+                foreach (MethodInfo mi in typeof(TrackInfo).GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+                    if (mi.Name.EndsWith("get_mirrorPitBoxes") && mi.ReturnType == typeof(bool))
+                        m = mi;
+                if (m == null)
+                {
+                    Log("mirrorPitBoxes not found - the pit crew works from the base track's side");
+                    return;
+                }
+                h.Patch(m, null, new HarmonyMethod(typeof(PitSide).GetMethod("AfterMirror", BindingFlags.Static | BindingFlags.NonPublic)));
+                Log("hooked TrackInfo.mirrorPitBoxes (side of the pit crew)");
+            }
+
+            static void AfterMirror(object __instance, ref bool __result)
+            {
+                try
+                {
+                    string id = ((ITrackInfo)__instance).resourceId;
+                    int v;
+                    if (id == null)
+                        return;
+                    if (!s_side.TryGetValue(id, out v))
+                    {
+                        string t = SlotValue(id, "pit_mirror");
+                        v = t == "1" ? 1 : t == "0" ? 0 : -1;
+                        s_side[id] = v;
+                        if (v >= 0)
+                            Log(id + ": pit crew side mirrored " + __result + " -> " + (v == 1));
+                    }
+                    if (v >= 0)
+                        __result = v == 1;
+                }
+                catch { }
             }
         }
 

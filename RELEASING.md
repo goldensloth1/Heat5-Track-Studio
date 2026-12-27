@@ -1,6 +1,6 @@
 # Releasing a new version
 
-1. Put the new version in `version.txt` (for example `1.0.1`) and add a section to `CHANGELOG.md`.
+1. Put the new version in `version.txt` (for example `1.0.1`) and add a section to `CHANGELOG.md` and to `studio/whats_new.md` (what the studio's What's new screen shows).
 2. `python -I tools/make_share_zip.py` builds `dist/Heat5TrackStudio.zip` (the release asset the updater downloads).
 3. Commit and push, then make a GitHub release whose tag is the version with a `v` (`v1.0.1`) and attach
    `dist/Heat5TrackStudio.zip` under exactly that name:

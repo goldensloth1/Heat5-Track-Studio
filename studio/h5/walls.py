@@ -182,7 +182,7 @@ def buried(W, ground, line, log=print, near=8.0, low_at=0.35):
 LOOSE_SIZE, LOOSE_NEAR = 2.5, 7.0       # m across at most, m from the racing line at most
 
 
-def not_loose(W, line, log=print):
+def not_loose(W, line, log=print, near_=None):
     """The walls without small things standing on their own by the racing line (tyre stacks, bollards, signs, cones).
 
     Heat 5's AI has no way around one: at Gold Coast's chicanes a 1 m tyre stack behind the kerb stopped a car on lap 1 even with two
@@ -232,11 +232,96 @@ def not_loose(W, line, log=print):
             solid[small[lst]] = True                 # the row's end pieces too
     L = np.asarray(line, np.float64)
     d, i = cKDTree(L[:, [0, 2]]).query(c[:, [0, 2]])
-    out = (half * 2 < LOOSE_SIZE) & ~solid & (d < LOOSE_NEAR) & (np.abs(lo[:, 1] - L[i, 1]) < 1.5) & (hi[:, 1] - lo[:, 1] < 2.0)
+    out = (half * 2 < LOOSE_SIZE) & ~solid & (d < (near_ or LOOSE_NEAR)) & (np.abs(lo[:, 1] - L[i, 1]) < 1.5) & (hi[:, 1] - lo[:, 1] < 2.0)
     if out.any():
         log(f"  loose things by the racing line: {int(out.sum())} small ones (tyre stacks, bollards, signs) are seen but not solid: "
             "Heat 5's AI can't drive around them")
     return W[~out[part]]
+
+
+OUT_NEAR, OUT_BACK, OUT_ON = 28.0, 60.0, 90.0    # m beside the way out of the pits; m of pit road before its end; m round its end
+
+
+def way_out(lane, line):
+    """The end of pit road and the racing line round it: cars out of the pits steer straight for the track there, across the grass where pit
+    road ends in a bend (Togliatti: 37 cars against four posts 20 m beside it)"""
+    P, L = np.asarray(lane, np.float64)[:, :3], np.asarray(line, np.float64)[:, :3]
+    s = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(P[:, [0, 2]], axis=0), axis=1))]
+    return np.concatenate([P[s >= s[-1] - OUT_BACK], L[np.linalg.norm((L - P[-1])[:, [0, 2]], axis=1) < OUT_ON]])
+
+
+PROP_NEAR, PROP_UP, PROP_SIZE = 4.0, 0.35, 8.0     # m from the pit road's or racing line's middle; m above the ground under it; m across at most
+
+
+def prop_tops(sets, names, path, log=print):
+    """Takes the flat tops of props (crates, scooters, a parked car) out of the ground: sets[k] = lists of (n, 3, 3) triangles.
+
+    Togliatti's pit road has parked ones on it, up to 1.7 m high and in dozens of pieces: their tops were ground, and every car leaving the
+    pits pushed against one for up to a minute with the whole field behind it. Pieces standing up from the ground right where the cars
+    drive are put together to things; one with lower ground on all sides goes. Tiles of a road lie against each other and stay."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+    from .common import Ground
+    have = {k: np.concatenate(sets[k]) for k in names if sets[k]}
+    have = {k: P for k, P in have.items() if len(P)}
+    if not have or len(path) < 4:
+        return 0
+    tree = cKDTree(np.asarray(path, np.float64)[:, [0, 2]])
+    A = np.concatenate(list(have.values()))
+    of = np.concatenate([np.full(len(P), i) for i, P in enumerate(have.values())])
+    at = np.concatenate([np.arange(len(P)) for P in have.values()])
+    size = np.linalg.norm(np.ptp(A, axis=1)[:, [0, 2]], axis=1)
+    k = np.where(tree.query(A.mean(1)[:, [0, 2]])[0] < PROP_NEAR + 4.0 + size)[0]
+    if not len(k):
+        return 0
+    N, size = A[k], size[k]
+    ids = np.unique(np.round(N.reshape(-1, 3) / 0.03).astype(np.int64), axis=0, return_inverse=True)[1].reshape(-1, 3)
+    m = int(ids.max()) + 1
+    e = np.concatenate([ids[:, [0, 1]], ids[:, [1, 2]]])
+    part = connected_components(coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), (m, m)), directed=False)[1][ids[:, 0]]
+    q = int(part.max()) + 1
+    lo, hi = np.full((q, 3), np.inf), np.full((q, 3), -np.inf)
+    np.minimum.at(lo, part, N.min(1))
+    np.maximum.at(hi, part, N.max(1))
+    ext = (hi - lo)[:, [0, 2]].max(1)
+    if not (ext > PROP_SIZE).any():
+        return 0
+    B = N[(ext > PROP_SIZE)[part]]
+    g = Ground([(B.reshape(-1, 3), np.arange(len(B) * 3).reshape(-1, 3))], cell=2.0)
+    c = (lo + hi) / 2
+    under = lambda x, z, y: g.height(x, z, y + 0.1)
+    up = np.array([a for a in np.where(ext <= PROP_SIZE)[0]
+                   for h in (under(c[a, 0], c[a, 2], hi[a, 1]),) if h is not None and PROP_UP < hi[a, 1] - h < 3.5], int)
+    gone = np.zeros(q, bool)
+    if len(up):
+        a0, a1 = lo[up][:, [0, 2]] - 0.1, hi[up][:, [0, 2]] + 0.1
+        pairs = cKDTree(c[up][:, [0, 2]]).query_pairs(PROP_SIZE + 0.5, output_type="ndarray")
+        i, j = pairs[:, 0], pairs[:, 1]
+        t = ((a0[i] <= a1[j]) & (a0[j] <= a1[i])).all(1)
+        things = connected_components(coo_matrix((np.ones(int(t.sum())), (i[t], j[t])), (len(up), len(up))), directed=False)[1]
+        Gs = Ground([(N.reshape(-1, 3), np.arange(len(N) * 3).reshape(-1, 3))], cell=2.0)
+        for w in range(int(things.max()) + 1):
+            m_ = up[things == w]
+            l, h = lo[m_].min(0), hi[m_].max(0)
+            if (h - l)[[0, 2]].max() > PROP_SIZE + 1.0:
+                continue
+            xs, zs = np.linspace(l[0], h[0], 5), np.linspace(l[2], h[2], 5)
+            if tree.query(np.array([(x, z) for x in xs for z in zs]))[0].min() > PROP_NEAR:
+                continue
+            ring = [(x, z) for x in xs for z in (l[2] - 0.4, h[2] + 0.4)] + [(x, z) for z in zs for x in (l[0] - 0.4, h[0] + 0.4)]
+            low = [y is None or y < h[1] - PROP_UP for x, z in ring for y in (Gs.height(x, z, h[1] + 0.5),)]
+            sides_ = [low[0:10:2], low[1:10:2], low[10::2], low[11::2]]
+            if all(np.mean(e_) >= 0.6 for e_ in sides_):
+                gone[m_] = True
+    if gone.any():
+        drop = k[gone[part]]
+        for i, (name, P) in enumerate(have.items()):
+            keep = np.ones(len(P), bool)
+            keep[at[drop[of[drop] == i]]] = False
+            sets[name] = [P[keep]]
+        log(f"  loose things on the road: {int(gone.sum())} pieces of small ones by the racing line or on pit road are no ground (every car pushed against them)")
+    return int(gone.sum())
 
 
 def open_pit_counter(P, lane, stalls, log=print, need=7.7, reach=7.5):

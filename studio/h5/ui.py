@@ -211,7 +211,13 @@ def build(pr, did, gp, out_dir, version, log=print):
         pl = aitune.pit_lines(ck, did)
         lines.append("# the lanes the AI uses on pit road (the base's own numbers are made for the base's pit road); applied by the same plugin")
         lines += [f"ai.{k} = {v}" for k, v in pl]
+        if ck.get("pit_ai_other_side"):
+            lines += ["# the stalls are on the other side of pit road than on the base: the crew works mirrored (1) or not (0); same plugin",
+                      f"pit_mirror = {0 if aitune.base_values(did).get('pit_side', 1) < 0 else 1}"]
         log("  pit road: two lanes beside the stalls for the AI" + (", and it looks for pit road on the side this track has it" if len(pl) > len(aitune.PIT_LANES) else ""))
+    if ck.get("pit_box_off"):
+        lines += ["# pit boxes the mod leaves out: these would stand on a car, on the road or in a building (x z of each); same plugin",
+                  "pit_box_off = " + "; ".join(f"{x:.2f} {z:.2f}" for x, z in ck["pit_box_off"])]
     if ck.get("line_lost_m"):
         lines += ["# the pit road leaves out a corner where the track turns back: AI cars out of the pits look for the racing line again (they",
                   "# turned round and drove back to that corner); applied by the same plugin", "line_search = 1"]

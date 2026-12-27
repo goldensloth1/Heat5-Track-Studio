@@ -472,7 +472,29 @@ def after_bends(want, s0, bends):
 BEND_OUT, BEND_IN = 20.0, 35.0      # m from the end of a tight bend to the entry box, and from there to the first stall
 
 
-def wall_order(okk, n, j_sf, stalls_j, zone=None, first=3, bends=()):
+EXIT_TURN, EXIT_TURN_FAR = 0.6, 170      # radians within 28 m; m after the last stall
+
+
+def past_turn(PL, last):
+    """The station (1 m) after a sharp turn of the pit lane PL behind the last stall's station, or None. Heat 5's AI follows the pit lane to
+    the exit box and then drives straight for the track: with the box before such a turn the cars cut across the grass and hit the wall on the
+    far side of the track (Togliatti: 71 touches, none with the box after the turn)."""
+    P = np.asarray(PL, np.float64)[:, [0, 2]]
+    n = len(P)
+    j = np.arange(n)
+    c = P[np.minimum(j + 6, n - 1)] - P[np.maximum(j - 6, 0)]
+    h = np.unwrap(np.arctan2(c[:, 0], c[:, 1]))
+    turn = np.abs(h[np.minimum(j + 14, n - 1)] - h[np.maximum(j - 14, 0)])
+    sharp = np.flatnonzero((turn > EXIT_TURN) & (j >= last) & (j <= last + EXIT_TURN_FAR) & (j < n - 20))
+    if not len(sharp):
+        return None
+    k = int(sharp[-1])
+    while k < n - 20 and turn[k] > EXIT_TURN / 3:
+        k += 1
+    return k
+
+
+def wall_order(okk, n, j_sf, stalls_j, zone=None, first=3, bends=(), turn=None):
     """Stations of the 1 m pit lane to try for the entry and the exit wall box, best first: (entry, exit). okk = the stations clear
     of the racing surface, n = lane points, j_sf = the S/F crossing, stalls_j = (first, last) stall, zone = pit_zone().
 
@@ -494,6 +516,9 @@ def wall_order(okk, n, j_sf, stalls_j, zone=None, first=3, bends=()):
     else:
         ent = sorted([j for j in ok if j <= s0 - 2], key=lambda j: abs(j - after_bends(s0 - GATE_AWAY, s0, bends))) + [j for j in ok if j > s0 - 2]
         ext = sorted([j for j in ok if j >= s1 + 2], key=lambda j: abs(j - (s1 + 2 * GATE_OUT))) + [j for j in reversed(ok) if j < s1 + 2]
+    if turn is not None and any(j >= turn - 10 for j in ext):             # after a sharp turn behind the stalls (past_turn)
+        after_ = sorted([j for j in ext if j >= turn - 10], key=lambda j: abs(j - turn))
+        ext = after_ + [j for j in ext if j < turn - 10]
     return ent[:400], ext[:400]
 
 
@@ -614,6 +639,224 @@ def stall_side_differs(side, base_side):
     goes by the pit lane, not by where on the track pit road is: with boxes between the track and the lane the two are opposite."""
     here = "left" if side > 0 else "right"
     return None if base_side not in ("left", "right") or here == base_side else (here, base_side)
+
+
+def banner_forward(t, side, bf):
+    """The z axis of a stall's pit wall banner. Heat 5 puts the crew's pit box 3 m to the banner's RIGHT and the player's pit crew to its left
+    (MGIPitboxController.Start), so its x axis has to point to the crew's side whatever side the base's stalls are on: left stalls = z against
+    the lane, right stalls = z along it, as on all 30 of the game's tracks. Copied from a base with the pits on the other side, the pit
+    boxes stood on the cars (Nordschleife on Mid-Ohio, seen in the game 2026-12-26)."""
+    x = left_of(np.asarray(t, np.float64)[None])[0] * side * (1.0 if bf[4] >= 0 else -1.0)
+    return np.cross(x, [0.0, 1.0, 0.0])
+
+
+# The crew's pit box at car height, measured on the game's own models (pitscene.rab): m to the banner's right (MGIPitboxController puts it
+# 2.75 - 3 m out), m along the pit wall. Its arm, over 2.2 m up, reaches out over the car, as on the game's own tracks.
+CREW_BOX, CREW_ALONG = (0.95, 6.8), 5.0
+
+
+def crew_boxes(stalls, banners):
+    """The real stalls and where the game puts their pit boxes, worked out from the finished banners: [index], corners (n, 4, 2) in x, z"""
+    real = [(k, s, b) for k, (s, b) in enumerate(zip(stalls, banners)) if s and b and s.get("car") and b["pos"][1] > s["position"][1] - 3.0]
+    C = np.zeros((len(real), 4, 2))
+    for i, (_, _, b) in enumerate(real):
+        yaw = 2.0 * math.atan2(b["rot"][1], b["rot"][3])
+        x, z = np.array([math.cos(yaw), -math.sin(yaw)]), np.array([math.sin(yaw), math.cos(yaw)])
+        p = np.array(b["pos"])[[0, 2]]
+        C[i] = [p + x * u + z * v for u, v in ((CREW_BOX[0], -CREW_ALONG), (CREW_BOX[1], -CREW_ALONG), (CREW_BOX[1], CREW_ALONG), (CREW_BOX[0], CREW_ALONG))]
+    return [k for k, _, _ in real], C
+
+
+def rects_touch(A, B):
+    """(n, m) which rectangles of A (n, 4, 2) and B (m, 4, 2) overlap (separating axes)"""
+    A, B = np.asarray(A, np.float64), np.asarray(B, np.float64)
+    hit = np.ones((len(A), len(B)), bool)
+    for own in (True, False):
+        for e in (0, 1):
+            R = A if own else B
+            ax = R[:, e + 1] - R[:, e]
+            ax = ax / np.maximum(np.linalg.norm(ax, axis=1), 1e-9)[:, None]
+            a = np.einsum("nkc,nc->nk", A, ax)[:, None] if own else np.einsum("nkc,mc->nmk", A, ax)
+            b = np.einsum("mkc,nc->nmk", B, ax) if own else np.einsum("mkc,mc->mk", B, ax)[None]
+            hit &= (a.max(2) > b.min(2)) & (b.max(2) > a.min(2))
+    return hit
+
+
+def boxes_on_cars(stalls, banners):
+    """The stalls whose pit box would touch a parked car, its own or another: [index]"""
+    idx, C = crew_boxes(stalls, banners)
+    if not idx:
+        return []
+    cars = np.zeros((len(idx), 4, 2))
+    for i, k in enumerate(idx):
+        c, f = np.array(stalls[k]["car"])[[0, 2]], np.array(stalls[k]["forward"])[[0, 2]]
+        f = f / max(np.linalg.norm(f), 1e-9)
+        s = np.array([-f[1], f[0]])
+        cars[i] = [c + f * STALL.HALF_L * a + s * STALL.HALF_W * b for a, b in ((1, 1), (1, -1), (-1, -1), (-1, 1))]
+    return [k for k, h in zip(idx, rects_touch(C, cars).any(1)) if h]
+
+
+def crew_centres(stalls, banners):
+    """Where the game puts the middle of each real stall's pit box: {index: (x, z)}"""
+    idx, C = crew_boxes(stalls, banners)
+    return {k: (C[i, 0] + C[i, 3]) / 2 + (C[i, 1] - C[i, 0]) / (CREW_BOX[1] - CREW_BOX[0]) * (2.875 - CREW_BOX[0]) for i, k in enumerate(idx)}
+
+
+def car_corners(stall):
+    c, f = np.array(stall["car"], np.float64), np.array(stall["forward"], np.float64)
+    f[1] = 0
+    f /= max(np.linalg.norm(f), 1e-9)
+    s = np.array([-f[2], 0.0, f[0]])
+    return np.array([c + f * STALL.HALF_L * a + s * STALL.HALF_W * b for a, b in ((1, 1), (1, -1), (-1, -1), (-1, 1), (0, 0))])
+
+
+def points_on_road(P, R, Lv, road_l, road_r):
+    P = np.asarray(P, np.float64)
+    i = np.argmin(((P[:, None, [0, 2]] - R[None][:, :, [0, 2]]) ** 2).sum(2), 1)
+    lat = ((P - R[i]) * Lv[i]).sum(1)
+    lon = np.linalg.norm((P - R[i])[:, [0, 2]] - lat[:, None] * Lv[i][:, [0, 2]], axis=1)
+    return (np.abs(P[:, 1] - R[i, 1]) < 4.0) & (lon < 3.0) & (lat < road_l[i]) & (-lat < road_r[i])
+
+
+def car_on_road(stall, R, Lv, road_l, road_r):
+    """Whether a car in this stall stands on the race track, even with one corner"""
+    return bool(points_on_road(car_corners(stall), R, Lv, road_l, road_r).any())
+
+
+def from_crew_side(p, to_crew, R):
+    """Whether the race track lies on the side of pit road the stalls are on, here where the cars come in"""
+    i = int(np.argmin(((R - p)[:, [0, 2]] ** 2).sum(1)))
+    return float((R[i] - p)[[0, 2]] @ np.asarray(to_crew)[[0, 2]]) > 2.0
+
+
+MOUTH = 6.0              # m from a stall point to the race track behind it
+
+
+def in_the_mouth(row, R, Lv, road_l, road_r, least):
+    """How many stalls at the start of the row stand in the way in: pit roads with the stalls between them and the race track (short ovals with
+    outside pits) split from it slowly, and the whole field cuts across the first stalls there (Galesburg, Catamount, Citrus County)."""
+    n = 0
+    for s in row:
+        q, c = np.array(s["position"], np.float64), np.array(s["car"], np.float64)
+        f = np.array(s["forward"], np.float64)
+        i = int(np.argmin(((R - q)[:, [0, 2]] ** 2).sum(1)))
+        lat = float((q - R[i]) @ Lv[i])
+        gap = lat - road_l[i] if lat > 0 else -lat - road_r[i]
+        out = q - c
+        out -= f * float(out @ f)                                          # from the car to its crew
+        behind = float(out[[0, 2]] @ (R[i] - q)[[0, 2]]) > 0
+        if not (behind and gap < MOUTH and abs(q[1] - R[i, 1]) < 4.0) or len(row) - n <= least:
+            break
+        n += 1
+    return n
+
+
+EXIT_LINE = 2.3          # m from the racing line to a wall in that stretch (Laird: the line itself ran 1.5 m from it, half a metre beside the car)
+EXIT_WALL, EXIT_FROM, EXIT_TO = 0.9, 100, 300       # m off the wall; from so far before the pit road's end to so far after it
+
+
+def out_of_the_pits(n, end):
+    """(n,) the metres of the lap where cars out of the pits run along the edge of the AI's lanes, until they are up to speed"""
+    z = np.zeros(n, bool)
+    z[np.arange(end - EXIT_FROM, end + min(EXIT_TO, n // 2)) % n] = True
+    return z
+
+
+def still_a_lane(l0, r0, l, r, least=4.6):
+    """Edges l, r brought in from l0, r0: given back where less than `least` m is left between them (Heat 5 needs 4 m; Hong Kong)"""
+    lack = np.maximum(np.minimum(l0 + r0, least) - l - r, 0.0)
+    took = np.maximum(l0 - l, 0) + np.maximum(r0 - r, 0)
+    back = np.minimum(lack / np.maximum(took, 1e-9), 1.0)
+    return l + np.maximum(l0 - l, 0) * back, r + np.maximum(r0 - r, 0) * back
+
+
+def exit_room(edge, room, zone):
+    """A car just out of the pits drives with its side 25 cm over the lane's edge (81 touches of 37 cars at Laird, 22 cars at Citrus County):
+    there the edge stays EXIT_WALL off the wall, but no nearer than 2 m to the racing line"""
+    from scipy.ndimage import gaussian_filter1d, maximum_filter1d
+    drop = np.where(zone, np.maximum(edge - np.maximum(room - EXIT_WALL, np.minimum(edge, 2.0)), 0.0), 0.0)
+    if not (drop > 0.05).any():
+        return edge
+    give = np.maximum(gaussian_filter1d(maximum_filter1d(drop, 25, mode="wrap"), 6.0, mode="wrap"), drop)
+    return np.maximum(edge - give, np.minimum(edge, 2.0))
+
+
+CAR_GAP = 0.5            # m a parked car should have to any wall
+
+
+def tidy_row(row, make, spots, fits, along, on_road):
+    """Stalls with something wrong round them moved up to 3 m along the row to where it is better: (row, how many moved, how many still wrong).
+    Wrong: a wall within CAR_GAP of the car, the car on the race track, a pit box on a parked car (its own or a neighbour's)"""
+    row, single = list(row), {}
+
+    def alone(x):
+        k = round(x, 3)
+        if k not in single:
+            s, b = make(x)[:2]
+            t = np.array(s["forward"])
+            t[1] = 0
+            t /= max(np.linalg.norm(t), 1e-9)
+            c = np.array(s["car"]) + [0.0, (STALL.LOW + STALL.HIGH) / 2, 0.0]
+            T = spots.walls(c, STALL.HALF_L + 2.0)
+            hit = STALL.boxes_hit(T, c, np.array([-t[2], 0, t[0]]), t, (STALL.HALF_W + CAR_GAP, (STALL.HIGH - STALL.LOW) / 2, STALL.HALF_L + CAR_GAP)).any()
+            single[k] = (s, b, 1.0 * bool(hit) + 4.0 * bool(on_road(s)))
+        return single[k]
+
+    def cost(r, k):
+        w = [alone(x) for x in r[max(k - 2, 0):k + 3]]
+        return alone(r[k])[2] + 2.0 * len(boxes_on_cars([x[0] for x in w], [x[1] for x in w]))
+    moved = set()
+    for _ in range(2):
+        for k in range(len(row)):
+            now = cost(row, k)
+            if not now:
+                continue
+            best = None
+            for d in np.arange(0.5, 3.01, 0.5):
+                for x in (row[k] - d, row[k] + d):
+                    a = along(x)
+                    if (k and a - along(row[k - 1]) < min(5.6, along(row[k]) - along(row[k - 1])) - 1e-3) or \
+                            (k + 1 < len(row) and along(row[k + 1]) - a < min(5.6, along(row[k + 1]) - along(row[k])) - 1e-3) or not fits(x):
+                        continue
+                    c = cost(row[:k] + [x] + row[k + 1:], k)
+                    if c < now and (best is None or c < best[0]):
+                        best = (c, x)
+                if best and best[0] == 0:
+                    break
+            if best:
+                row[k] = best[1]
+                moved.add(k)
+    return row, len(moved), sum(cost(row, k) > 0 for k in range(len(row)))
+
+
+def boxes_off(stalls, banners, R, Lv, road_l, road_r, pit, wall_v, wall_t):
+    """Pit boxes that can't stand where the game puts them: {what is wrong: [[x, z] of their middles]}"""
+    idx, C = crew_boxes(stalls, banners)
+    out = {"would touch a parked car": [], "would stand on the race track": [], "would stand in the pit lane": [], "would stand in a building": []}
+    if not idx:
+        return out
+    mid, on = crew_centres(stalls, banners), set(boxes_on_cars(stalls, banners))
+    Z = np.asarray(pit, np.float64)[:, :3]
+    Q = resample((Z[0::2] + Z[1::2]) / 2, 1.0, closed=False)[0]
+    sq = np.stack([Q[:, [0, 2]] + d for d in ((1.2, 1.2), (1.2, -1.2), (-1.2, -1.2), (-1.2, 1.2))], 1)
+    T = np.asarray(wall_v, np.float64)[np.asarray(wall_t, np.int64)] if len(wall_t) else np.zeros((0, 3, 3))
+    lo, hi = T.min(1), T.max(1)
+    w = np.linspace(0, 1, 9)[:, None]
+    for i, k in enumerate(idx):
+        y = stalls[k]["position"][1]
+        edge = np.concatenate([C[i, a] * (1 - w) + C[i, (a + 1) % 4] * w for a in range(4)])
+        near_ = (np.abs(Q[:, [0, 2]] - mid[k]).max(1) < 10) & (np.abs(Q[:, 1] - y) < 3.0)
+        # its main body: 3.2 m deep and 2.6 m along, cut by something over 2.2 m tall
+        u = (C[i, 1] - C[i, 0]) / (CREW_BOX[1] - CREW_BOX[0])
+        m = (lo[:, [0, 2]] <= mid[k] + 2.5).all(1) & (hi[:, [0, 2]] >= mid[k] - 2.5).all(1) & (hi[:, 1] > y + 2.2) & (lo[:, 1] < y + 1.8)
+        c3 = np.array([mid[k][0], y + 2.0, mid[k][1]])
+        why = ("would touch a parked car" if k in on else
+               "would stand on the race track" if points_on_road(np.c_[edge[:, 0], np.full(len(edge), y), edge[:, 1]], R, Lv, road_l, road_r).any() else
+               "would stand in the pit lane" if near_.any() and rects_touch(C[i:i + 1], sq[near_]).any() else
+               "would stand in a building" if m.any() and STALL.boxes_hit(T[m], c3, [u[0], 0.0, u[1]], [-u[1], 0.0, u[0]], (1.45, 0.3, 1.3)).any() else None)
+        if why:
+            out[why].append([round(float(mid[k][0]), 2), round(float(mid[k][1]), 2)])
+    return out
 
 
 def stall_pitch(P):
@@ -1388,6 +1631,14 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True, step=STEP, pit_apart=Fa
         n_e = int(((end_l > 0.5) | (end_r > 0.5)).sum())
         if n_e:
             log(f"  racing line: kept further from the end of a wall over {n_e} m (cars ran into it head on)")
+    lane_ = (d.get("pit") or {}).get("lane") or []
+    if len(lane_) >= 5 and not dirt_oval:
+        z_ = out_of_the_pits(len(R), near(R, np.asarray(to_h5(lane_[-1:], y_off), np.float64)[0]))
+        z_ = gaussian_filter1d(z_.astype(np.float64), 12, mode="wrap") * max(EXIT_LINE - need, 0.0)
+        n_e = int((np.minimum(room_l, room_r) < need + z_).sum())
+        if n_e:
+            cut_l, cut_r = np.maximum(cut_l, z_), np.maximum(cut_r, z_)
+            log(f"  racing line: kept {EXIT_LINE:.1f} m off the wall over {n_e} m by the pit exit (cars out of the pits rubbed along it there)")
     wide_ = more_room(len(R), (d.get("settings") or {}).get("line_room"), need)
     if wide_.any():
         cut_l, cut_r = np.maximum(cut_l, wide_), np.maximum(cut_r, wide_)
@@ -1488,6 +1739,16 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True, step=STEP, pit_apart=Fa
     lefts, rights, thin = no_pinch(lefts, rights)
     if thin:
         log(f"  track edges: a pinch under 4 m over {thin} m opened to 4.4 m (Heat 5 needs a lane there)")
+    lane_ = (d.get("pit") or {}).get("lane") or []
+    if len(lane_) >= 5:
+        z_ = out_of_the_pits(len(R), near(R, np.asarray(to_h5(lane_[-1:], y_off), np.float64)[0]))
+        a_, b_ = (exit_room(e, x, z_) for e, x in ((lefts, room_l), (rights, room_r)))
+        a_, b_ = still_a_lane(lefts, rights, a_, b_)
+        chk2 = centre_check(R, Lv, a_, b_)
+        n_ex = int(((lefts - a_ > 0.05) | (rights - b_ > 0.05)).sum())
+        if n_ex and (chk["kink"].any() or not chk2["kink"].any()) and chk2["fold"].max() <= max(FOLD_MAX, chk["fold"].max()):
+            lefts, rights, chk = a_, b_, chk2
+            log(f"  lanes: kept {EXIT_WALL:.1f} m off the wall over {n_ex} m after the pit exit (the AI drives along the lane's edge there)")
     n_out = int(((lefts > room_l + 0.05) | (rights > room_r + 0.05)).sum())
     if n_out:
         log(f"  WARNING: over {n_out} m the AI's lanes still reach past a wall: look at the track edges there (Racing line step)")
@@ -1792,9 +2053,7 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True, step=STEP, pit_apart=Fa
         # stall of every track where the game really puts the car: ground under it, nothing drivable over it, no wall touching it, a way out
         why, car = spots.faults(q, t_, -Lp * side)
         bpos = q + t_ * bf[0] + Lp * side * bf[1] + np.array([0, bf[2], 0])
-        zax = t_ * (1.0 if bf[3] >= 0 else -1.0) if abs(bf[3]) > 0.5 else Lp * side * (1.0 if bf[4] >= 0 else -1.0)
-        if abs(bf[3]) <= 0.5:          # banner faces across the lane: its z axis is the lane-normal
-            zax = np.cross([0, 1, 0], Lp * side * (1.0 if bf[4] >= 0 else -1.0))
+        zax = banner_forward(t_, side, bf)
         yaw = math.atan2(zax[0], zax[2])
         return (dict(position=q.tolist(), forward=t_.tolist(), car=car.tolist()),
                 dict(pos=bpos.tolist(), rot=[0.0, math.sin(yaw / 2), 0.0, math.cos(yaw / 2)]), why, moved)
@@ -1948,14 +2207,20 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True, step=STEP, pit_apart=Fa
         s_wall = gate_at(s0, s1)
         wz = np.clip(1 - np.maximum(0.0, np.maximum(s0 - 20 - sv, sv - (s1 + 20))) / 20.0, 0, 1)
         near_, far_ = ew[side][jz], ew[-side][jz]
-        a = np.minimum(np.where(wz > 0, np.maximum(3.5, wz * (car_lat + STALL.SIDE)), 3.5), near_)
+        pts_ = [float(np.linalg.norm((np.array((made.get(round(v, 3)) or make_stall(v))[0]["position"]) - at_s(v)[0])[[0, 2]])) for v in chosen]
+        row_out = car_lat + STALL.SIDE
+        a = np.minimum(np.where(wz > 0, np.maximum(3.5, wz * row_out), 3.5), near_)
         b = np.minimum(3.4, far_)
-        n_in = int(((b < 3.3) | (near_ < np.where(wz > 0, np.maximum(3.5, wz * (car_lat + STALL.SIDE)), 3.5) - 0.1)).sum())
+        n_in = int(((b < 3.3) | (near_ < np.where(wz > 0, np.maximum(3.5, wz * row_out), 3.5) - 0.1)).sum())
+        if np.median(np.array(pts_) - np.interp(chosen, sv, (a - b) / 2)) < NARROW_ROW:
+            a = np.where(wz > 0, np.minimum(a, np.maximum(a - EDGE_IN * wz, 3.0)), a)
         mid = (a - b) / 2                                          # the edges' middle, m from the lane towards the stalls
         # one stall sets that line for the whole lane: the one with the lowest number (lead_stall)
         off = [float(np.linalg.norm((np.array((made.get(round(v, 3)) or make_stall(v))[0]["position"]) - at_s(v)[0])[[0, 2]]))
                - float(np.interp(v, sv, mid)) for v in chosen]
-        lead[0] = lead_stall(off, kept_prefs(prefs_in_order, len(chosen)))
+        lead[0] = lead_stall(off, kept_prefs(prefs_in_order, len(chosen)), [turn_at(PLv, s_pl, v) for v in chosen])
+        by_ = (sv > s0 - 40.0) & (sv < s1 + DRIVE_OUT[0])
+        lead[0] = roomier_lead(off, lead[0], [turn_at(PLv, s_pl, v) for v in chosen], float((far_ + mid)[by_].min()) if by_.any() else 0.0)
         lat = [off[lead[0]]] * 2
         offs[:] = off
         w = np.where(sv < s0, max(LANE_LAT - lat[0], 0.0) * np.clip((sv - (min(s_wall, s0 - DRIVE_IN[1]) - DRIVE_IN[0])) / DRIVE_IN[0], 0, 1),
@@ -1986,10 +2251,13 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True, step=STEP, pit_apart=Fa
     # nor at the first place the entry box can stand: a car has to be on pit road before it can turn in (Bridge City: the car with the stall
     # 10 m behind the box missed it every lap and came back in, 96 of 151 stops served, 98 of 108 without the first two stalls)
     first_ok = min((j for j in ok_w if j >= 2), default=None)
-    if first_ok is not None and chosen[0] < s_pl[first_ok] + FIRST_STALL:
-        keep = [x for x in chosen if x >= s_pl[first_ok] + FIRST_STALL]
+    first_m = FIRST_STALL
+    if first_ok is not None and from_crew_side(PL[first_ok], PLv[first_ok] * side, R):
+        first_m += ACROSS                                    # they come in over the stall side and are across the lane only 20 m after the box (Galesburg)
+    if first_ok is not None and chosen[0] < s_pl[first_ok] + first_m:
+        keep = [x for x in chosen if x >= s_pl[first_ok] + first_m]
         if len(keep) >= max(MIN_FIELD, 0.75 * len(chosen)):
-            log(f"  pit stalls: the first {len(chosen) - len(keep)} left out: within {FIRST_STALL:.0f} m of the pit road's start, the cars drove past them")
+            log(f"  pit stalls: the first {len(chosen) - len(keep)} left out: within {first_m:.0f} m of the pit road's start, the cars drove past them")
             chosen = keep
             n_own = sum(1 for x in chosen if any(abs(x - y) < 0.01 for y in own))
     # nor right behind a gap between walls: the AI goes over to its line past the stalls in the last 40 m before them, and that swing ended
@@ -2059,6 +2327,19 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True, step=STEP, pit_apart=Fa
                         f"cars: lengthen the pit lane or move the stalls onto open pit road (Pit road step)"
                         + (f". {len(why)} of the track's own {len(ss)} would hold the car in the game ({'; '.join(why[:3])}"
                            f"{'; ...' if len(why) > 3 else ''})" if why else ""))
+    # a stall whose car nearly touches a wall, stands on the race track or is reached by a neighbour's pit box goes up to 3 m along the row
+    chosen, n_tidy, left_ = tidy_row(chosen, make_stall, spots, lambda x: not tight(x) and lo_lim <= x <= hi_lim and good(x), along,
+                                     lambda q: car_on_road(q, R, Lv, road_l, road_r))
+    if n_tidy:
+        log(f"  pit stalls: {n_tidy} moved up to 3 m along the row, clear of a wall, the race track or the next pit box")
+    on_road_ = [x for x in chosen if car_on_road(make_stall(x)[0], R, Lv, road_l, road_r)]
+    if on_road_ and len(chosen) - len(on_road_) >= MIN_FIELD:
+        chosen = [x for x in chosen if x not in on_road_]
+        log(f"  pit stalls: {len(on_road_)} left out where the car would stand on the race track")
+    n_mouth = in_the_mouth([make_stall(x)[0] for x in chosen], R, Lv, road_l, road_r, max(MIN_FIELD, int(0.75 * len(chosen))))
+    if n_mouth:
+        chosen = chosen[n_mouth:]
+        log(f"  pit stalls: the first {n_mouth} left out: the race track is right behind them there, and the cars come off it across these stalls")
     # the pace car stands in its stall all race, and the field drives into it where that is on the road (All American and Barberton, 2026-12:
     # 15 m past the last stall was the pit exit, 5 and 3 m from the racing line, and 36 of 40 cars piled up)
     s_pace = None
@@ -2080,6 +2361,7 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True, step=STEP, pit_apart=Fa
         # CMP, 2026-12: it stood 1.3 m from the middle of a pit exit 8 m wide, and everybody who had stopped queued behind it (233 s in the lane)
         e_ = edges(chosen)
         mid_, past = (e_[0] - e_[1]) / 2, offs[lead[0]] - LANE_LAT      # the AI's line past the stalls: that far from the edges' middle
+        way_ = PL[jz] + PLv[jz] * side * mid_[:, None]                  # the middle of the lane's edges, which move over where walls come in
 
         def aside(q, sv):
             """m from the standing car to the lane's middle, or to the line the cars leaving their stalls keep to where that is nearer
@@ -2117,7 +2399,7 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True, step=STEP, pit_apart=Fa
         def inside(x):
             """on the inside of a bend of the lane: the cars pulling out of the last stalls cut across it (Golden Gate)"""
             t0, t1 = at_s(max(x - 10.0, 0.0))[1], at_s(min(x + 15.0, float(s_pl[-1])))[1]
-            return float(t1 @ (left_of(t0) * side)) > 0.2
+            return float(t1 @ (left_of(t0) * side)) > 0.2 or sharp_near(way_, s_pl[jz], x)
 
         def fits_at(x):
             if tight(x) or not good(x) or (beside and (joining(x) or inside(x))):
@@ -2434,16 +2716,19 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True, step=STEP, pit_apart=Fa
         # (Bristol's lane runs most of the lap round the infield: the first clear place from the end lay before S/F)
         zone = pit_zone(pit, PL, y_off)
         stalls_j = (int(round(s_first)), int(round(s_last)))
+        turn_x = past_turn(PL, stalls_j[1])
         def placed(before, after):
-            t_ = find_walls(*wall_order(gate_places(gap_w, line_w, before, after, stalls_j), len(PL), 2 * kx, stalls_j, zone, bends=bends_w))
+            t_ = find_walls(*wall_order(gate_places(gap_w, line_w, before, after, stalls_j), len(PL), 2 * kx, stalls_j, zone, bends=bends_w, turn=turn_x))
             return None if t_[2] or not t_[1]["WallEntry1"] < t_[1]["WallExit1"] else (2 * t_[1]["WallEntry1"], 2 * t_[1]["WallExit1"])
         room = widen_gates(placed, stalls_j)
         if any(room):
             log("  pit wall boxes: no place 3 m clear of the track " + " and ".join(
                 w for w, k in (("before the first stall", room[0]), ("after the last stall", room[1])) if k)
                 + ": put where pit road is closer to it, so that the stalls lie between them")
-        ent, ext = wall_order(gate_places(gap_w, line_w, *room, stalls_j), len(PL), 2 * kx, stalls_j, zone, bends=bends_w)
+        ent, ext = wall_order(gate_places(gap_w, line_w, *room, stalls_j), len(PL), 2 * kx, stalls_j, zone, bends=bends_w, turn=turn_x)
         trig, kw, bad = find_walls(ent, ext)
+        if turn_x is not None and not bad and 2 * kw["WallExit1"] >= turn_x - 12:
+            log(f"  pit wall boxes: the one after the stalls stands behind the sharp turn there, {2 * kw['WallExit1'] - stalls_j[1]:.0f} m after the last stall (the cars cut across the grass before it)")
         if bad:
             raise DataError(bad)
         if not kw["WallEntry1"] < kw["WallExit1"]:
@@ -2599,6 +2884,10 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True, step=STEP, pit_apart=Fa
         gp["checks"]["line_lost_m"] = round(lost_)
         log(f"  pit lane: it leaves out a corner where the track turns back; Heat 5's AI cars would turn round after the pits and drive back to it "
             f"({lost_:.0f} m): the TrackAI plugin has them look for the racing line again there")
+    off_ = boxes_off(stalls, banners, R, Lv, road_l, road_r, pit_out, col["wall_v"], col["wall_t"])
+    gp["checks"]["pit_box_off"] = [p for v in off_.values() for p in v]
+    if gp["checks"]["pit_box_off"]:
+        log("  pit boxes: " + ", ".join(f"{len(v)} {k}" for k, v in off_.items() if v) + ": the mod leaves these out (the crew still works there)")
     json.dump(gp, open(os.path.join(out_dir, "gameplay.json"), "w"))
     log(f"  gameplay: {len(center) // 2} centre pairs, {len(pit_out) // 2} pit pairs, {n_st} stalls"
         f"{' + pace stall' if fx.get('pace_stall') else ''}, "
@@ -2879,10 +3168,10 @@ def ease_jogs(PL, wall_v, wall_t, height, tight=25.0, turn=0.6, smooth=14.0, roo
 STALL_GAP = 2.2                # m from the middle of a parked car to the line the others drive past it (under 2.0 every second one hit it)
 
 
-def in_the_line(offs, lead):
+def in_the_line(offs, lead, gap=None):
     """Which stalls hold their car in the AI's line past the stalls. offs = how far each stall point is from the middle of the lane's edges,
     lead = the stall the AI lays that line by, LANE_LAT out from it -> set of indices (never the lead itself)"""
-    return {k for k, o in enumerate(offs) if k != lead and o - STALL.SIDE - (offs[lead] - LANE_LAT) < STALL_GAP}
+    return {k for k, o in enumerate(offs) if k != lead and o - STALL.SIDE - (offs[lead] - LANE_LAT) < (gap or STALL_GAP)}
 
 
 TOO_TIGHT = 12.0               # m radius (Macau's Melco hairpin: 9 m, the field stood there; 15 m is driven without trouble)
@@ -2892,6 +3181,7 @@ HAIRPIN = (14.0, 7.5)          # m: a bend of the pit lane tighter than this, be
 TIGHT, TIGHT_EDGES = 7.0, 3.0  # m between the walls: here only the middle of the edges counts, and they may be this close together
 # m before the pit wall trigger the AI starts to leave the lane's middle, and before the first stall it does at the latest (measured on 9
 # tracks: 10 m into the lane at Macau, 158 m at Autopolis; it had been taken for 40 m before the first stall); after the last stall
+ACROSS = 12.0                   # m more than that where the race track is on the side the stalls are on
 FIRST_STALL = 14.0              # m from the first place the entry box can stand to the first stall
 NECK_CLEAR = 40.0       # m from a narrow gap between walls to the first stall
 DRIVE_IN, DRIVE_OUT = (20.0, 8.0), (60.0, 100.0)
@@ -2926,18 +3216,59 @@ def kept_prefs(prefs, n):
     return [p for p in prefs if p in keep]
 
 
-def lead_stall(off, prefs):
+def turn_at(PLv, s_pl, x, reach=8.0):
+    """radians the pit lane turns from `reach` m before to `reach` m after station x"""
+    a, b = (np.array([np.interp(min(max(v, 0.0), float(s_pl[-1])), s_pl, PLv[:, k]) for k in (0, 2)]) for v in (x - reach, x + reach))
+    return abs(math.atan2(float(a[0] * b[1] - a[1] * b[0]), float(a @ b)))
+
+
+LEAD_TURN = 0.1                # radians
+
+
+def lead_stall(off, prefs, turn=None):
     """Which stall of the row gets the lowest number. off: m from each stall point to the middle of the pit lane; prefs: the numbers as the
     base has them. Heat 5's AI drives LANE_LAT out from the stall with the lowest number, along the whole pit lane (measured on 7 tracks
     and by swapping two numbers, 2026-12-25). Autopolis' last stall stood 2.9 m nearer to the lane than the rest: everybody drove 3 m
     beside the lane's middle, into the wall at the pit entry, and 12 of 53 stops were served; with another stall leading, all.
+    turn: radians the lane turns at each stall: one on a kink puts the line somewhere else (Barrie: 5.1 m out, 10 cm from the parked cars).
     -> the base's own one where it is within LEAD_TOL, else the nearest to it that is, else the one closest to LANE_LAT"""
     d = np.abs(np.asarray(off, np.float64) - LANE_LAT)
+    if turn is not None:
+        t = np.asarray(turn, np.float64)
+        if (t <= LEAD_TURN).any():
+            d = d + np.where(t > LEAD_TURN, 1e3, 0.0)
     k0 = int(np.argmin(prefs[:len(d)]))
     ok = np.flatnonzero(d <= LEAD_TOL)
     if d[k0] <= LEAD_TOL:
         return k0
     return int(ok[np.argmin(np.abs(ok - k0))]) if len(ok) else int(np.argmin(d))
+
+
+def sharp_near(PL, s_pl, x, before=12.0, after=20.0, most=0.45):
+    """The lane turns sharply round here, to either side or to one and back: the cars swing wide in it, into whatever stands beside it
+    (Togliatti: a step to the side in the pit road, the pace car on its outer side hit 29 times and 22 of 54 cars back out)"""
+    v = np.arange(max(x - before, 0.0), min(x + after, float(s_pl[-1])) + 0.1, 2.0)
+    a, b = (np.stack([np.interp(np.clip(v + d, 0, s_pl[-1]), s_pl, PL[:, k]) for k in (0, 2)], 1) for d in (-3.0, 3.0))
+    h = np.unwrap(np.arctan2((b - a)[:, 0], (b - a)[:, 1]))             # the lane's own way, 6 m at a time: its smoothed direction hides a step
+    return bool(len(h) > 1 and h.max() - h.min() > most)
+
+
+# m: on a narrow pit road, with the stall points nearer than this to the lane's middle, the lane's edge ends that much short of them. With the
+# edge at the points the AI kept to the middle of the lane there and not to its line past the stalls (Barrie: 78 parked cars hit; 1.7 m further out with it)
+NARROW_ROW, EDGE_IN = 5.35, 1.5
+ROOMY = 3.2                    # m from the middle of a parked car to that line where there is a choice: 1.2 m between the two (Heat 5's own: 2.4)
+
+
+def roomier_lead(off, lead, turn, far):
+    """Another stall to lead the row where the line from this one brushes the parked cars at more than a fifth of the stalls (Paris: the one in
+    a recess 1.8 m further out led, and the field went by 19 of 43 cars 40 cm away). far: m from the lane's middle to the nearest wall across
+    it; the line keeps DRIVE_CLEAR from that. -> the stall with the fewest cars in the line, the one furthest out of those"""
+    now = len(in_the_line(off, lead, ROOMY))
+    if now <= 0.2 * len(off):
+        return lead
+    t = np.asarray(turn, np.float64)
+    can = [k for k in range(len(off)) if off[k] < off[lead] and (t[k] <= LEAD_TURN or not (t <= LEAD_TURN).any()) and far - (LANE_LAT - off[k]) >= DRIVE_CLEAR]
+    return min(can + [lead], key=lambda k: (len(in_the_line(off, k, ROOMY)), -off[k]))
 
 
 HAIRPIN_TURN = 1.05      # radians it turns, at the least: a kink of 14 degrees is none (Barbagallo: 231 stops done, 96 when it counted as one)

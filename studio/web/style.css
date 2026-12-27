@@ -76,7 +76,15 @@ h2 { font-size: 14px; font-weight: 600; margin: 0 0 10px; display: flex; align-i
 .modal { position: fixed; inset: 0; background: #000a; display: flex; align-items: center; justify-content: center; z-index: 10; }
 .modal .box { background: var(--pan); border: 1px solid var(--line); border-radius: 8px; width: min(900px, 90vw); max-height: 85vh; display: flex; flex-direction: column; }
 .modal .mh { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); font-weight: 600; }
-.modal .mb { padding: 12px; overflow: auto; }
+.modal .mb { padding: 12px; overflow: auto; scrollbar-color: var(--line2) transparent; }
+.wn { max-width: 76ch; margin: 0 auto; line-height: 1.5; }
+.wn h3 { font-size: 20px; margin: 4px 0 6px; } .wn h3 .muted { font-size: 13px; font-weight: 400; margin-left: 8px; }
+.wn .intro { color: var(--tx2); margin: 0 0 12px; }
+.wn .grp { margin: 0 0 6px; color: var(--tx); } .wn ul:empty { display: none; }
+.wn ul { margin: 0 0 18px; padding-left: 20px; color: var(--tx2); } .wn li { margin: 0 0 8px; } .wn li b { color: var(--tx); }
+.wn .again { border: 1px solid var(--amb-d); border-radius: var(--r2); padding: 8px 12px; margin: 0 0 14px; }
+.wn details { border-top: 1px solid var(--line); padding: 8px 0; } .wn summary { cursor: pointer; font-weight: 600; } .wn details[open] summary { margin-bottom: 8px; }
+.wn .end { position: sticky; bottom: -12px; background: var(--pan); padding: 10px 0 12px; display: flex; justify-content: flex-end; }
 .log { font: 12px/1.35 Consolas, monospace; white-space: pre-wrap; background: #0d0f11; padding: 8px; border-radius: 4px; max-height: 60vh; overflow: auto; }
 .finding { padding: 6px 8px; border-left: 3px solid var(--line); margin: 4px 0; background: var(--pan2); }
 .finding.bad { border-color: var(--bad); } .finding.warn { border-color: var(--warn); } .finding.info { border-color: var(--ac); }

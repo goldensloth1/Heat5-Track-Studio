@@ -25,7 +25,7 @@ from ..core import fsutil
 
 TRACKS_REL = ("NASCARHeat5_Data", "StreamingAssets", "PC", "AssetBundles", "Tracks")
 PLUGIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "plugin", "H5TrackStudio.TrackAI.dll")
-PLUGIN_DATE = (2026, 12, 26, 20, 0, 0)      # as in tools/trackai_addon/build.sh: unpacking the studio can give the file today's date
+PLUGIN_DATE = (2026, 12, 26, 23, 0, 0)      # as in tools/trackai_addon/build.sh: unpacking the studio can give the file today's date
 PLUGIN_REL = ("H5TrackLoader", "plugins", "H5TrackStudio.TrackAI.dll")
 MARK = "Heat 5 Track Studio"
 MARKS = (MARK, "Heat 5 Track Studio 2")      # folders built before the 2026-12-21 rename still count as the studio's own
@@ -71,7 +71,7 @@ def check(sab, ui_dir):
 def needs_plugin(kv):
     """slot.txt lines only our plugin can apply. Gearing and field size are H5 Core's own settings (rear_end.*, max_cars): no code.
     Most tracks ship no dll."""
-    return [k for k in kv if k.startswith("ai.") or k in ("laps.scale", "laptime.scale", "night_lights", "dirt_track", "two_level", "ground_top", "line_search")]
+    return [k for k in kv if k.startswith("ai.") or k in ("laps.scale", "laptime.scale", "night_lights", "dirt_track", "two_level", "ground_top", "line_search", "pit_mirror", "pit_box_off")]
 
 
 def core_reads_settings(game):

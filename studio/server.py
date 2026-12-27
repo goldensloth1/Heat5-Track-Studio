@@ -826,6 +826,9 @@ class Handler(BaseHTTPRequestHandler):
         a = parts[1:]
         if a == ["status"]:
             return self._send(200, {"version": __version__, "projects_dir": projects_dir(), "check": paths.check(), "paths": paths.summary()})
+        if a == ["whats_new"]:
+            from . import whatsnew as WN
+            return self._send(200, WN.view(bool(paths._saved()) or bool(project_cards())))
         if a == ["projects"]:
             return self._send(200, project_cards())
         if a == ["library"]:
@@ -941,6 +944,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"job": job_batch_import(body.get("items")).id})
         if a == ["batch", "build"]:
             return self._send(200, {"job": job_batch_build(body.get("ids")).id})
+        if a == ["whats_new", "seen"]:
+            from . import whatsnew as WN
+            WN.mark()
+            return self._send(200, {"ok": True})
         if a == ["lap_logger"]:
             from .h5 import testdrive as TD
             return self._send(200, {"zip": TD.logger_zip()})

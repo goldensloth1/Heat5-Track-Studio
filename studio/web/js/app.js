@@ -27,6 +27,28 @@ function modal(title, html) {
 }
 $('#m-close').onclick = () => $('#modal').classList.add('hidden');
 
+// ================================================================ what's new
+const mdLine = (t) => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>').replace(/(^|[\s(])\*([^*\s][^*]*)\*/g, '$1<i>$2</i>');
+const noteBody = (s) => `${s.intro ? `<p class="intro">${mdLine(s.intro)}</p>` : ''}<ul>${s.items.map((i) => (i.startsWith('# ') ? `</ul><p class="grp">${mdLine(i.slice(2))}</p><ul>` : `<li>${mdLine(i)}</li>`)).join('')}</ul>`;
+function whatsNew(r, show) {
+  const top = r.notes.filter((s) => show.includes(s.version)), old = r.notes.filter((s) => !show.includes(s.version));
+  const m = modal(r.updated ? 'Track Studio was updated' : "What's new", `<div class="wn">
+    ${r.updated ? '<div class="again"><b>Your finished tracks don\'t change by themselves.</b> Open a project and press Build to get the fixes, then add the new zip in the Heat 5 Mod Manager.</div>' : ''}
+    ${top.map((s) => `<h3>${esc(s.version)}${s.version === r.version ? '<span class="muted">this version</span>' : ''}</h3>${noteBody(s)}`).join('') || '<p class="muted">No notes for this version.</p>'}
+    ${old.map((s) => `<details><summary>${esc(s.version)}</summary>${noteBody(s)}</details>`).join('')}
+    <div class="end"><button class="primary" id="wn-ok">${r.updated ? 'Got it' : 'Close'}</button></div></div>`);
+  m.scrollTop = 0;
+  $('#wn-ok', m).onclick = () => $('#m-close').click();
+}
+$('#ver').onclick = async () => {
+  try { const r = await get('/api/whats_new'); whatsNew(r, r.notes.map((s) => s.version)); } catch (e) { toast(e.message, true); }
+};
+async function whatsNewOnce() {              // after an update: once, on the home page
+  const r = await get('/api/whats_new');
+  if (r.show.length) whatsNew({ ...r, updated: true }, r.show);
+  if (r.show.length || r.first) await post('/api/whats_new/seen');
+}
+
 // ================================================================ home
 async function showHome() {
   if (S.pid) { await post(`/api/p/${S.pid}/flush`).catch(() => {}); await post(`/api/p/${S.pid}/close`).catch(() => {}); }
@@ -1086,7 +1108,7 @@ initSteps({ S, post, get, toast, modal, play, setHistory, setEditMode, select, r
 // ---- start
 const m = /project=([\w-]+)/.exec(location.hash);
 if (m) { $("#home").classList.add("hidden"); openProject(m[1]).catch((e) => { console.error("open " + m[1] + ": " + (e && e.message || e)); showHome(); }); get('/api/status').then((s) => { $('#ver').textContent = 'v' + s.version; }); }
-else showHome();
+else { showHome(); whatsNewOnce().catch((e) => console.error("what's new: " + e.message)); }
 
 // ================================================================ left panel: Objects / Assets / Materials
 S.leftTab = 'objects';

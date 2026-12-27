@@ -223,8 +223,11 @@ def build(pr, out_dir, log=print):
     # nothing may hang over the drivable road: Heat 5 finds the ground with a ray straight down from y = 100, so a bridge deck,
     # gantry or banner with collision over the road becomes the "ground" and throws the car up / over; wall pieces hanging above
     # car height flip cars that touch them (Kentucky 0.1.3). Roads over roads (crossovers) are kept and reported (multi-level).
+    from . import walls
+    lane = ((pr.d.get("pit") or {}).get("lane")) or []
+    lane_ = to_h5(np.asarray(lane, np.float64)[:, :3], y_off) if len(lane) > 3 else np.zeros((0, 3))
+    walls.prop_tops(sets, GROUND_SETS, np.concatenate([line[:, :3], lane_]), log)
     if sides:
-        from . import walls
         ground = [np.concatenate(sets[k]) for k in GROUND_SETS if sets[k]]
         high = walls.high_steps(np.concatenate(sides), np.concatenate(ground) if ground else None, log)
         if len(high):
@@ -248,6 +251,9 @@ def build(pr, out_dir, log=print):
         W = np.concatenate(sets["wall"]) if sets["wall"] else np.zeros((0, 3, 3))
         if len(W):
             W = walls.not_loose(walls.buried(walls.no_tufts(W, ground, log), ground, line, log), line, log)
+            if len(lane_):
+                W = walls.not_loose(W, lane_, log, walls.PROP_NEAR)
+                W = walls.not_loose(W, walls.way_out(lane_, line), log, walls.OUT_NEAR)
             W = walls.unseen(W, to_h5(np.concatenate(drawn), y_off) if drawn else [], ground, ways, log)
         if find_missing:
             # after the invisible walls are out: one of those 1.5 m in front of a drawn rail made the rail count as solid here, then it
