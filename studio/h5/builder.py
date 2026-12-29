@@ -27,6 +27,7 @@ from ..core import fsutil
 from . import catalog as CAT
 from . import dirt as DIRT
 from . import night as NIGHT
+from . import pitwarn
 from .common import Ground, XF_TYPES, dds_read, q2m, q4, qconj, qmul, qrot, qyaw, v3
 
 
@@ -701,9 +702,15 @@ def build(pr, did, out_dir, bundle_name, log=print, multilevel=False):
     for o in mb_by_class.get("GPUAnimInstance", []):
         set_go(o.read_typetree()["m_GameObject"]["m_PathID"], m_IsActive=False)
         n_gpu += 1
+    # the pit road warning boxes (pitwarn.py): the base's own, else another trigger box this track does not use (Indianapolis' road course
+    # has none of its own, but 43 boxes round its cut-off penalties)
+    surf_of = {o.read_typetree()["m_GameObject"]["m_PathID"]: o for o in mb_by_class.get("MGISurfaceType", [])}
+    spare = sorted((g for g in comp["BoxCollider"] if g in surf_of and was(g, "name", "m_Name") not in gp["trig"] and active_in_hierarchy(g)),
+                   key=lambda g: (not was(g, "name", "m_Name").startswith("PitEntryWarn"), was(g, "name", "m_Name"), g))
+    warn_go = dict(zip(gp.get("warn") or {}, spare))
     n_off = 0
     for gid in comp["BoxCollider"]:
-        if was(gid, "name", "m_Name") not in gp["trig"] and was(gid, "active", "m_IsActive"):
+        if was(gid, "name", "m_Name") not in gp["trig"] and gid not in warn_go.values() and was(gid, "active", "m_IsActive"):
             set_go(gid, m_IsActive=False)
             n_off += 1
     if ROOT_NAME + "/PhysDLLData/AIExceptions" in gid_by_path:
@@ -768,13 +775,20 @@ def build(pr, did, out_dir, bundle_name, log=print, multilevel=False):
             set_world(bg, b["pos"], tuple(b["rot"]), stock[bg]["scale"] if bg in stock else (1, 1, 1))
             moved.add(bg)
     o.save_typetree(d)
-    for n, t in gp["trig"].items():
-        gid = gid_by_name[n]
+    for n, gid in warn_go.items():
+        set_go(gid, m_Name=n)
+        o = surf_of[gid]
+        d_ = o.read_typetree()
+        d_["m_surface_type"] = pitwarn.WARN
+        o.save_typetree(d_)
+    for n, t in [*gp["trig"].items(), *((n, gp["warn"][n]) for n in warn_go)]:
+        gid = warn_go.get(n) or gid_by_name[n]
         set_go(gid, m_IsActive=True)
         set_world(gid, t["pos"], tuple(t["rot"]), t["scale"])
         bc = comp["BoxCollider"][gid]
         bd = bc.read_typetree()
         bd["m_Size"], bd["m_Center"] = t["size"], t["center"]
+        bd["m_IsTrigger"] = True
         bc.save_typetree(bd)
     fr = stock[gid_by_name["FlagOffset"]]
     set_world(gid_by_name["FlagOffset"], gp["flag"], tuple(fr["rot"]), fr["scale"])

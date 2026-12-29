@@ -15,6 +15,7 @@ import os
 
 import numpy as np
 
+from . import pitwarn
 from .common import Ground, SceneTree, XF_TYPES, game_drops, lonidx_drops, seg_cross
 
 
@@ -155,10 +156,22 @@ def verify(path, col_npz, multilevel=False, log=print):
             problems.append("missing " + need)
     if "AIExceptions" in names:
         problems.append("AIExceptions not renamed")
+    gp_ = json.load(open(gpj)) if os.path.exists(gpj) else {}
+    warn, found_warn = gp_.get("warn") or {}, []
+    for n, t in warn.items():
+        why = pitwarn.touches(t, gp_)
+        if why:
+            problems.append(f"the pit road warning {n} {why}: every car would be warned there")
     for o in T(sc, "BoxCollider"):
         g = o.read_typetree()["m_GameObject"]["m_PathID"]
-        if active(g) and gos[g]["m_Name"] not in ("WallEntry1", "WallExit1"):
+        if active(g) and gos[g]["m_Name"] not in ("WallEntry1", "WallExit1", *warn):
             problems.append(f"base trigger box still active: {path(g)}")
+        if active(g) and gos[g]["m_Name"] in warn:
+            found_warn.append(gos[g]["m_Name"])
+            if not o.read_typetree()["m_IsTrigger"]:
+                problems.append(f"{gos[g]['m_Name']} is solid: cars would hit it")
+    if warn and not found_warn:                       # a base with a single spare box (Gateway) gets one of the two
+        problems.append("the pit road warning boxes are not in the track")
     for n in ("WallEntry1", "WallExit1"):
         if n in names and not active(names[n]):
             problems.append(f"{n} inactive")

@@ -128,6 +128,10 @@
       <label class="small">% slower <input type="number" id="slowPct" value="8" min="1" max="40" step="1" style="width:46px;background:#2b3039;color:#d9dde3;border:1px solid #3a404b;border-radius:4px;padding:2px 4px"></label>
     </div>
     <div class="row">
+      <button id="speedTurnB" disabled title="Speed the AI up in one corner: click this, then click the corner on the map. All driving lines get faster there, braking a little later and carrying more speed out of the corner. Undo (Ctrl+Z) takes it back.">Speed Up AI in a Turn</button>
+      <label class="small">% faster <input type="number" id="fastPct" value="5" min="1" max="40" step="1" style="width:46px;background:#2b3039;color:#d9dde3;border:1px solid #3a404b;border-radius:4px;padding:2px 4px"></label>
+    </div>
+    <div class="row">
       <button id="fitWhiteB" disabled>Snap to White Lines</button>
       <label class="small">Min line width (m) <input type="number" id="whiteThick" value="0.45" min="0.2" max="2.5" step="0.05" style="width:52px;background:#2b3039;color:#d9dde3;border:1px solid #3a404b;border-radius:4px;padding:2px 4px"></label>
     </div>
@@ -238,6 +242,7 @@
       <li><b>Use Whole Road in Corners</b> reshapes every driving line into a racing line: wide on entry, tight at the apex, wide on exit, staying at least the <b>Gap</b> from walls and moving no point more than <b>Max move</b>. Bigger corners mean faster, less bunched-up AI. Click <b>Set Corner Speeds</b> after it.</li>
       <li><b>Draw Blocking Wall</b>: click the button, click the end of one wall, then the start of the next - a cyan invisible wall closes the gap (ends snap to the nearest wall within 3 m; green dot = on a wall). Repeat for every gap, click the button again to stop, then <b>Save walls.txt…</b> into the track's _ui folder. The H5Walls plugin adds these walls when the track loads; the track file is not changed. <b>Load walls.txt</b> to change an existing one.</li>
       <li><b>Slow AI in a Turn</b>: set <b>% slower</b> (8 is a good start), click the button, then click the corner on the map. Every driving line gets that much slower at its slowest point in the corner, braking a little earlier and speeding back up after it; the rest of the track is not changed. Undo takes it back. Use it again for more.</li>
+      <li><b>Speed Up AI in a Turn</b>: the same the other way: set <b>% faster</b> (5 is a good start), click the button, then click the corner. Every driving line gets that much faster at its slowest point in the corner, braking a little later and carrying more speed out; the rest of the track is not changed. Too much and the AI can run wide or hit the wall, so go up a little at a time.</li>
       <li><b>Set Corner Speeds</b> gives every driving line real speeds: slow through corners, braking before them and speeding up after, like the stock tracks. <b>Grip</b> is how hard the AI may corner (stock road courses use about 1.3-1.6 g); <b>Min</b> is the slowest it goes in the tightest corner (stock road courses: about 37-40 mph; raise it if cars bunch up in a hairpin); <b>Top</b> (mph) is the fastest it goes on straights. Use it after Generate Driving Line or a preset, which set one speed everywhere.</li>
       <li><b>Keep Line Off Walls</b> pushes every driving line (all series) away from the walls so the middle of the line is at least the <b>Gap</b> from any wall, bending it smoothly over about 25 m each way. Use it if AI cars scrape or hit walls. Undo puts it back.</li>
       <li><b>Arrow keys</b> nudge the hovered brush area or whole edit line (<kbd>Alt</kbd> = 0.1 m, default = 0.5 m, <kbd>Shift</kbd> = 2.5 m).</li>
@@ -1665,7 +1670,7 @@ function redo() { if (!redoStack.length) return; undoStack.push(snapshot()); res
 function updButtons() {
   $('undoB').disabled = !undoStack.length; $('redoB').disabled = !redoStack.length;
   const on = !!T;
-  $('genCenterB').disabled = !on; $('genGhostB').disabled = !on; $('fitWhiteB').disabled = !on; $('wallClearB').disabled = !on; $('cornerSpdB').disabled = !on; ['bwDrawB','bwUndoB','bwClearB','bwSaveB'].forEach(id => { if ($(id)) $(id).disabled = !on; }); $('slowTurnB').disabled = !on; $('widenB').disabled = !on;
+  $('genCenterB').disabled = !on; $('genGhostB').disabled = !on; $('fitWhiteB').disabled = !on; $('wallClearB').disabled = !on; $('cornerSpdB').disabled = !on; ['bwDrawB','bwUndoB','bwClearB','bwSaveB'].forEach(id => { if ($(id)) $(id).disabled = !on; }); $('slowTurnB').disabled = !on; if ($('speedTurnB')) $('speedTurnB').disabled = !on; $('widenB').disabled = !on;
   $('insideLineB').disabled = !on; $('outsideLineB').disabled = !on; $('midLineB').disabled = !on; $('shortcutZoneB').disabled = !on; $('syncSeriesB').disabled = !on;
   const hasStalls = !!(on && lines.some(l => l.kind === 'stalls'));
   $('selectAllPitboxesB').disabled = !hasStalls;
@@ -4030,8 +4035,10 @@ $('fitWhiteB').onclick = adjustLinesToThickWhite;
 $('wallClearB').onclick = keepLineOffWalls;
 $('cornerSpdB').onclick = setCornerSpeeds;
 // ---------- Slow AI in a Turn: pick a corner on the map, lower the driving-line speeds there ----------
-let slowPick = false;
-function slowTurnAt(wx, wz, pct) {
+let slowPick = false, turnDir = -1;
+function turnBtnText() { $('slowTurnB').textContent = slowPick && turnDir < 0 ? 'Click the turn on the map… (Esc cancels)' : 'Slow AI in a Turn'; $('speedTurnB').textContent = slowPick && turnDir > 0 ? 'Click the turn on the map… (Esc cancels)' : 'Speed Up AI in a Turn'; }
+function slowTurnAt(wx, wz, pct, dir) {
+  dir = dir > 0 ? 1 : -1; const what = dir > 0 ? 'Speed Up AI in a Turn' : 'Slow AI in a Turn', word = dir > 0 ? 'faster' : 'slower';
   const ghosts = lines.filter(L => L.kind === 'ghost');
   if (!ghosts.length) { alert('This track has no driving line.'); return; }
   const cut = Math.max(1, Math.min(40, pct)) / 100, BEFORE = 60, AFTER = 80, rep = [];
@@ -4047,13 +4054,13 @@ function slowTurnAt(wx, wz, pct) {
     const idx = [[mi, 0]];
     for (let d = 0, i = mi; d < BEFORE && i > mi - n / 3; i--) { d += Math.hypot(X(i) - X(i - 1), Z(i) - Z(i - 1)); idx.push([i - 1, -d]); }
     for (let d = 0, i = mi; d < AFTER && i < mi + n / 3; i++) { d += Math.hypot(X(i + 1) - X(i), Z(i + 1) - Z(i)); idx.push([i + 1, d]); }
-    for (const [i, d] of idx) { const K = d < 0 ? BEFORE : AFTER, t = Math.min(1, Math.abs(d) / K); const f = 1 - cut * 0.5 * (1 + Math.cos(Math.PI * t)); const v = A[w(i)].v; v.x *= f; v.y *= f; v.z *= f; }
+    for (const [i, d] of idx) { const K = d < 0 ? BEFORE : AFTER, t = Math.min(1, Math.abs(d) / K); const f = 1 + dir * cut * 0.5 * (1 + Math.cos(Math.PI * t)); const v = A[w(i)].v; v.x *= f; v.y *= f; v.z *= f; }
     rep.push(`${L.name}: slowest point ${Math.round(was * 2.23694)} -> ${Math.round(spd(mi) * 2.23694)} mph`);
   }
   if (!any) { alert('No driving line passes within 30 m of that spot. Click right on the corner.'); return; }
   dirty = true; updButtons(); scheduleCheck(); draw();
-  log('Slow AI in a Turn (' + Math.round(cut * 100) + '% slower): ' + rep.join('; '));
-  alert('Slow AI in a Turn: ' + Math.round(cut * 100) + '% slower\n\n' + rep.join('\n') + '\n\nThey brake a little earlier and speed back up after the corner (about 60 m before to 80 m after). Hover the line to see the speeds. Undo (Ctrl+Z) takes it back; Save the track to keep it.');
+  log(what + ' (' + Math.round(cut * 100) + '% ' + word + '): ' + rep.join('; '));
+  alert(what + ': ' + Math.round(cut * 100) + '% ' + word + '\n\n' + rep.join('\n') + '\n\n' + (dir > 0 ? 'They brake a little later and carry more speed out of the corner' : 'They brake a little earlier and speed back up after the corner') + ' (about 60 m before to 80 m after). Hover the line to see the speeds. Undo (Ctrl+Z) takes it back; Save the track to keep it.');
 }
 // ---------- Draw Blocking Wall: invisible walls for the H5Walls plugin (walls.txt) ----------
 var BW = { walls: [], pend: null, on: false, segs: null };
@@ -4094,7 +4101,7 @@ function drawBlockWalls() {
   if (BW.pend) { const n = bwNear(mouse.wx, mouse.wz, 3); const e = n ? [n[0], n[1]] : [mouse.wx, mouse.wz]; one([BW.pend[0], BW.pend[1], e[0], e[1], 0, +$('bwT').value || 0.6], true); }
 }
 function bwStop() { BW.on = false; BW.pend = null; $('bwDrawB').textContent = 'Draw Blocking Wall'; bwInfo(); draw(); }
-$('bwDrawB').onclick = () => { if (!T) { alert('Open a track first.'); return; } if (BW.on) { bwStop(); return; } slowPick = false; BW.on = true; BW.pend = null; $('bwDrawB').textContent = 'Stop drawing walls'; bwInfo(); };
+$('bwDrawB').onclick = () => { if (!T) { alert('Open a track first.'); return; } if (BW.on) { bwStop(); return; } slowPick = false; turnBtnText(); BW.on = true; BW.pend = null; $('bwDrawB').textContent = 'Stop drawing walls'; bwInfo(); };
 cv.addEventListener('mousedown', e => {
   if (!BW.on || e.button !== 0) return;
   e.stopImmediatePropagation(); e.preventDefault();
@@ -4136,15 +4143,16 @@ $('bwIn').onchange = async e => {
   for (let l of (await f.text()).split(/\r?\n/)) { const c = l.indexOf('#'); if (c >= 0) l = l.slice(0, c); const p = l.split(/[\s,;]+/).filter(Boolean).map(Number); if (p.length >= 4 && p.slice(0, 4).every(isFinite)) out.push([p[0], p[1], p[2], p[3], p[4] > 0.2 ? p[4] : 2.5, p[5] > 0.05 ? p[5] : 0.6]); }
   BW.walls = out; bwInfo(); draw(); log('Loaded ' + out.length + ' blocking wall(s) from ' + f.name);
 };
-$('slowTurnB').onclick = () => { if (!T) { alert('Open a track first.'); return; } slowPick = !slowPick; $('slowTurnB').textContent = slowPick ? 'Click the turn on the map… (Esc cancels)' : 'Slow AI in a Turn'; };
+$('slowTurnB').onclick = () => { if (!T) { alert('Open a track first.'); return; } slowPick = !(slowPick && turnDir < 0); turnDir = -1; turnBtnText(); };
+$('speedTurnB').onclick = () => { if (!T) { alert('Open a track first.'); return; } slowPick = !(slowPick && turnDir > 0); turnDir = 1; turnBtnText(); };
 cv.addEventListener('mousedown', e => {
   if (!slowPick || e.button !== 0) return;
   e.stopImmediatePropagation(); e.preventDefault();
-  slowPick = false; $('slowTurnB').textContent = 'Slow AI in a Turn';
+  slowPick = false; turnBtnText();
   const r = cv.getBoundingClientRect(), [wx, wz] = S2W(e.clientX - r.left, e.clientY - r.top);
-  slowTurnAt(wx, wz, +$('slowPct').value || 8);
+  if (turnDir > 0) slowTurnAt(wx, wz, +$('fastPct').value || 5, 1); else slowTurnAt(wx, wz, +$('slowPct').value || 8, -1);
 }, true);
-window.addEventListener('keydown', e => { if (slowPick && e.key === 'Escape') { slowPick = false; $('slowTurnB').textContent = 'Slow AI in a Turn'; } }, true);
+window.addEventListener('keydown', e => { if (slowPick && e.key === 'Escape') { slowPick = false; turnBtnText(); } }, true);
 
 $('widenB').onclick = useWholeRoad;
 $('brush').oninput = () => { $('brushV').textContent = $('brush').value + ' m'; draw(); };

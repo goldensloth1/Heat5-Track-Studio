@@ -33,6 +33,7 @@ import numpy as np
 from . import catalog as CAT
 from . import dirt as DIRT
 from . import linemark
+from . import pitwarn
 from . import stalls as STALL
 from .. import pitroom as PITROOM
 from .common import Ground, game_drops, left_of, lonidx, lonidx_drops, near, seg_cross, seg_hits, tangents, to_h5
@@ -2917,6 +2918,11 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True, step=STEP, pit_apart=Fa
     gp["checks"]["pit_box_off"] = [p for v in off_.values() for p in v]
     if gp["checks"]["pit_box_off"]:
         log("  pit boxes: " + ", ".join(f"{len(v)} {k}" for k, v in off_.items() if v) + ": the mod leaves these out (the crew still works there)")
+    gp["warn"], w_at = pitwarn.place(gp)
+    if w_at:
+        log(f"  pit road warning: the PIT ROAD SPEED message and the spotter's call come {' and '.join(str(w) for w in w_at)} m before the pit entry")
+    elif not dirt:
+        log("  pit road warning: none on this track (the pit lane runs on the race track right up to the pit entry, so every car would be warned)")
     json.dump(gp, open(os.path.join(out_dir, "gameplay.json"), "w"))
     log(f"  gameplay: {len(center) // 2} centre pairs, {len(pit_out) // 2} pit pairs, {n_st} stalls"
         f"{' + pace stall' if fx.get('pace_stall') else ''}, "

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.23
+
+- **New: pit road warnings on every new track.** Just before the pit entry the game now shows the PIT ROAD SPEED message, and your spotter warns you if you
+  come in too fast, like on Heat 5's own tracks. Tracks you built before need to be built again to get it. A few tracks where the pit lane has no road of
+  its own before the entry go without.
+- **New in the Track Line Editor: Speed Up AI in a Turn.** Set how many % faster, press the button and click the corner on the map. The AI brakes a little
+  later there and carries more speed out. It works like Slow AI in a Turn, the other way round. Too much and the AI can run wide or hit the wall, so go up
+  a little at a time. From Primetime's newest Track Line Editor.
+
 ## 1.0.22
 
 Your projects always show.
