@@ -19,6 +19,8 @@ def main():
     if a.projects:
         import os
         os.environ["H5TS2_PROJECTS"] = a.projects
+    from . import myprojects
+    myprojects.remember()
     httpd, port = server.serve(a.port)
     url = f"http://127.0.0.1:{port}/" + (f"#project={a.project}" if a.project else "")
     print(f"Heat 5 Track Studio: {url}", flush=True)

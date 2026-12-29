@@ -66,7 +66,8 @@ async function showHome() {
 }
 
 async function loadProjects() {
-  const ps = await get('/api/projects');
+  let ps;
+  try { ps = await get('/api/projects'); } catch (e) { $('#projects').innerHTML = `<div class="muted">The projects could not be listed: ${esc(e.message)}</div>`; return; }
   $('#projects').innerHTML = ps.length ? ps.map((p) => `
     <div class="card" data-id="${esc(p.id)}">
       <input type="checkbox" class="ck" data-pick="${esc(p.id)}" title="Tick to build several projects in one go">
@@ -74,13 +75,48 @@ async function loadProjects() {
       <div><div class="t">${esc(p.name)}</div>
       <div class="s">${esc(p.source.kind || '')} ${p.source.layout ? '· ' + esc(p.source.layout) : ''}</div>
       <div class="s">changed ${esc((p.modified || '').replace('T', ' '))}</div>
-      ${p.schema !== 2 ? '<div class="s" style="color:var(--warn)">older format</div>' : ''}</div>
+      ${p.broken ? `<div class="s" style="color:var(--warn)">can't be opened: ${esc(p.broken)}</div>` : p.schema !== 2 ? '<div class="s" style="color:var(--warn)">older format</div>' : ''}</div>
     </div>`).join('') : '<div class="muted">No projects yet. Import a track from the Track Library.</div>';
   for (const c of $('#projects').querySelectorAll('.card')) c.onclick = (e) => { if (!e.target.matches('.ck')) openProject(c.dataset.id); };
   const upd = () => { const n = $('#projects').querySelectorAll('.ck:checked').length; $('#pj-build').classList.toggle('hidden', !n); $('#pj-build').textContent = `Build selected (${n})`; };
   for (const c of $('#projects').querySelectorAll('.ck')) c.onchange = upd;
   upd();
+  if (!ps.length) get('/api/projects/elsewhere').then((r) => {          // a freshly downloaded studio: the old one's projects
+    const n = r.found.reduce((a, f) => a + f.projects.length, 0);
+    if (!n || $('#projects').querySelector('.card')) return;
+    $('#projects').innerHTML = `<div class="muted">No projects in this Track Studio folder yet, but ${n} ${n > 1 ? 'were' : 'was'} found in another one on this PC. <button class="primary small" id="pj-found">Show ${n > 1 ? 'them' : 'it'}</button></div>`;
+    $('#pj-found').onclick = () => findProjects();
+  }).catch(() => {});
 }
+
+async function findProjects(folder) {
+  const m = modal('Projects missing?', '<p class="muted">Looking for other Track Studio folders…</p>');
+  let r;
+  try { r = await get('/api/projects/elsewhere' + (folder ? '?folder=' + encodeURIComponent(folder) : '')); } catch (e) { m.innerHTML = `<p>${esc(e.message)}</p>`; return; }
+  m.innerHTML = `<p class="muted">Projects are kept inside the Track Studio folder. If you downloaded the studio again into a new folder, your projects are still in the old one.
+      Tick the ones you want: they are copied here, the old ones stay where they are.</p>
+    <p class="muted small">This studio keeps its projects in ${esc(r.mine)}</p>` +
+    (r.found.length ? r.found.map((f, i) => `<div class="f"><b>${esc(f.folder)}</b></div>` + f.projects.map((p) => `
+      <label class="f pj"><input type="checkbox" data-f="${i}" data-id="${esc(p.id)}" ${p.have || document.querySelector('#projects .card') ? '' : 'checked'}> ${esc(p.name)} <span class="muted small">changed ${esc(p.modified.replace('T', ' '))}${p.have ? ' · already here' : ''}</span></label>`).join('')).join('')
+      : `<p>${folder ? 'No projects in that folder.' : 'No other Track Studio folder with projects was found in the usual places.'}</p>`) +
+    `<div class="f"><button class="primary" id="pj-bring" ${r.found.length ? '' : 'disabled'}>Copy them here</button> <button id="pj-pick">Look in another folder…</button></div><div class="log hidden" id="pj-log"></div>`;
+  $('#pj-pick', m).onclick = async () => { const p = (await post('/api/browse', { kind: 'folder', title: 'Pick your old Track Studio folder' }).catch(() => ({}))).path; if (p) findProjects(p); };
+  $('#pj-bring', m).onclick = async () => {
+    const log = $('#pj-log', m), btn = $('#pj-bring', m);
+    log.classList.remove('hidden'); btn.disabled = true;
+    try {
+      for (let i = 0; i < r.found.length; i++) {
+        const ids = [...m.querySelectorAll(`[data-f="${i}"]:checked`)].map((c) => c.dataset.id);
+        if (!ids.length) continue;
+        const { job } = await post('/api/projects/bring', { folder: r.found[i].folder, ids });
+        const j = await followJob(job, (lines) => { log.textContent += lines.join('\n') + '\n'; log.scrollTop = 1e9; });
+        if (j.status !== 'done') { log.textContent += '\nFailed: ' + j.error; break; }
+      }
+    } catch (e) { log.textContent += '\n' + e.message; }
+    loadProjects(); loadTestDrive();
+  };
+}
+$('#pj-find').onclick = () => findProjects();
 
 $('#pj-build').onclick = () => {
   const ids = [...$('#projects').querySelectorAll('.ck:checked')].map((c) => c.dataset.pick);

@@ -129,20 +129,8 @@ def _built(folder):
 
 
 def project_cards():
-    out = []
-    root = projects_dir()
-    if not os.path.isdir(root):
-        return out
-    for n in sorted(os.listdir(root)):
-        h = read_json(os.path.join(root, n, "project.json"))
-        if not isinstance(h, dict):
-            continue
-        thumb = os.path.join(root, n, "cache", "thumb.png")
-        out.append({"id": n, "name": h.get("name") or n, "schema": h.get("schema"), "source": h.get("source") or {},
-                    "created": h.get("created"), "modified": h.get("modified"), "open": n in OPEN,
-                    "thumb": os.path.exists(thumb), "built": _built(os.path.join(root, n))})
-    out.sort(key=lambda c: c.get("modified") or "", reverse=True)
-    return out
+    from . import myprojects as MP
+    return MP.cards(projects_dir(), OPEN, _built)
 
 
 def new_project_id(name):
@@ -683,6 +671,11 @@ def job_unpack(path):
     return run_job(f"Unpack {os.path.basename(path)}", work)
 
 
+def job_bring(folder, ids):
+    from . import myprojects as MP
+    return run_job("Bring projects over", lambda job: {"ids": MP.bring(folder, ids, projects_dir(), log=job.log)})
+
+
 def old_projects():
     """Projects of the first Heat 5 Track Studio not brought over yet (home page)."""
     root = paths.get("v1_projects_dir")
@@ -891,6 +884,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise ProjectError(str(e)) from None
         if a == ["projects"]:
             return self._send(200, project_cards())
+        if a == ["projects", "elsewhere"]:
+            from . import myprojects as MP
+            f = (q.get("folder") or [""])[0]
+            return self._send(200, {"mine": projects_dir(), "found": MP.others(projects_dir(), f or None)})
         if a == ["library"]:
             return self._send(200, library(refresh=bool(q.get("refresh"))))
         if a == ["library", "preview"]:
@@ -1005,6 +1002,8 @@ class Handler(BaseHTTPRequestHandler):
             if not archives.is_archive(p) or not os.path.isfile(p):
                 raise ProjectError("not a track download (.zip / .7z / .rar)")
             return self._send(200, {"job": job_unpack(p).id})
+        if a == ["projects", "bring"]:
+            return self._send(200, {"job": job_bring(str(body.get("folder") or ""), [str(x) for x in body.get("ids") or []]).id})
         if a == ["output"]:
             try:
                 folder = paths.set_output(body.get("folder"))

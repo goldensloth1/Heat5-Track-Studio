@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.22
+
+Your projects always show.
+
+- **Fixed: Projects could not be seen on smaller screens** or with a high Windows display scale. The boxes above pushed the list off the bottom of the
+  window, and there was no way to scroll to it. The left side of the home page now scrolls.
+- **Fixed: the Projects list could be empty** when a single project was damaged, for example because the PC shut off while it was saving. The other projects
+  now always show, and the damaged one is repaired when its track files are still there.
+- **New: "Projects missing?"** next to Projects on the home page. Projects are kept inside the Track Studio folder, so a studio downloaded again into a new
+  folder starts empty. The button finds projects in your old Track Studio folder and copies them over. The old ones stay where they are.
+
 ## 1.0.21
 
 Better pit roads, and AI speed for every single corner.

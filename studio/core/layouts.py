@@ -71,7 +71,10 @@ def layouts_of(projects_root, pid):
     """Projects made as layouts of pid, and the one pid was made from."""
     out = []
     for n in sorted(os.listdir(projects_root)) if os.path.isdir(projects_root) else []:
-        h = read_json(os.path.join(projects_root, n, "project.json"))
+        try:
+            h = read_json(os.path.join(projects_root, n, "project.json"))
+        except (OSError, ValueError):                        # a damaged project: not a layout of this one
+            continue
         if isinstance(h, dict) and (h.get("layout_of") == pid or n == pid):
             out.append({"id": n, "name": h.get("name"), "layout_of": h.get("layout_of")})
     return out

@@ -28,6 +28,12 @@ h2 { font-size: 14px; font-weight: 600; margin: 0 0 10px; display: flex; align-i
 .home-body { flex: 1; display: flex; gap: 16px; padding: 16px; overflow: hidden; }
 .col { display: flex; flex-direction: column; width: 360px; overflow: hidden; }
 .col.wide { flex: 1; width: auto; }
+/* on a small screen the left side scrolls: Projects, below the boxes, could not be reached there */
+.home-body > .col:not(.wide) { overflow-y: auto; }
+.home-body > .col:not(.wide) > * { flex: none; }
+#home #projects { flex: 1 1 55%; min-height: 190px; } #home #builds { flex: 1 1 45%; min-height: 100px; }
+#projects .card, #builds .card { flex: none; }
+#outbox > div { min-width: 0; overflow-wrap: anywhere; } #outbox > button { flex: none; }
 .cards { overflow: auto; display: flex; flex-direction: column; gap: 8px; }
 .card { background: var(--pan); border: 1px solid var(--line); border-radius: 6px; padding: 10px; display: flex; gap: 10px; cursor: pointer; }
 .card:hover { border-color: var(--ac); }
@@ -120,7 +126,7 @@ h2 { font-size: 14px; font-weight: 600; margin: 0 0 10px; display: flex; align-i
 .home-body .col h2 .small { margin-left: 6px; }
 .setgrid { display: grid; grid-template-columns: 170px 1fr; gap: 6px 10px; align-items: center; margin-bottom: 12px; }
 .setgrid input, .setgrid select { width: 100%; }
-#projects { flex: 1 1 55%; min-height: 80px; } #builds { flex: 1 1 45%; min-height: 60px; }
+
 
 
 /* ================================================================== v1 step layout (2026-12-08) */
@@ -297,3 +303,4 @@ details.adv[open] { padding-bottom: 10px; }
 .corners button.up { border-color: #3fb950; }
 .corners button.down { border-color: #ff9f1c; }
 .box > button.full { width: 100%; margin-top: 6px; }
+label.f.pj { display: flex; gap: 8px; align-items: baseline; margin: 4px 0; }
