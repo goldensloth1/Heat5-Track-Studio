@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.0.20
+
+Fix a finished track, and water that was grass.
+
+- **New: the Track Line Editor.** A tool by a fellow Heat 5 modder, built in with their permission. It changes a track after it was built, without building
+  it again. Open it from the home page (**Fix a finished track**), from a track under Finished tracks, or from the Build step when a build is done.
+- **Slow AI in a Turn**: the AI is too fast in one corner? Slow only that corner; the rest of the lap keeps its speed.
+- **Draw Blocking Wall**: a hole you can drive through? Close it with an invisible wall. The wall is saved in the track itself, so there is nothing else to install.
+- Move the AI line, pit road and pit stalls, place TV cameras, fix or add crowd, set night lights and more.
+- Save puts your changes in the track's zip: add the zip again in the Mod Manager. The track as it was built is kept, and one button goes back to it.
+- Building the project again makes a new track. The editor then offers to put your lines and walls back.
+- **Fixed: a track's own water was covered with grass** on some NR2003 tracks (St. Petersburg's bay, the ocean at Daytona Beach). The studio puts grass under
+  a track where NR2003 has nothing; it now leaves that open where the track has its own water, with an edge that follows the shore. **Import the track again**
+  to get this. Buildings and trees that stand at the height of the land keep ground under them.
+- What's new also comes up at your very first start.
+
 ## 1.0.19
 
 The update itself, and the gears of your own car.

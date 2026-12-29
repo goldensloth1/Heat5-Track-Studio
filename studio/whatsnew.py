@@ -1,10 +1,10 @@
-"""The "What's new" screen: the notes in whats_new.md, all versions, shown once after the studio updated itself.
+"""The "What's new" screen: the notes in whats_new.md, all versions, shown once after the studio updated itself and at a new
+user's first start.
 
 whats_new.md is the studio's own copy of the notes, without how things were tested; CHANGELOG.md (GitHub) has the full text. A new version
 goes into both.
 
-<APPDATA>/H5TrackStudio2/whats_new.json keeps the newest version whose notes this user has seen. A new user sees nothing: there is no
-"new" for them, only the version number they can click for all the notes."""
+<APPDATA>/H5TrackStudio2/whats_new.json keeps the newest version whose notes this user has seen."""
 import json
 import os
 import re
@@ -80,14 +80,14 @@ def mark():
         json.dump({"seen": __version__}, f)
 
 
-def view(used_before):
-    """show = the versions to open the screen with: all of them after an update, also those this user never had (empty: don't open it). used_before: this PC has projects or saved settings."""
+def never_seen():
+    return _seen() is None
+
+
+def view():
+    """show = the versions to open the screen with: all of them, also those this user never had, once after an update and at the very first
+    start (empty: don't open it)"""
     n, seen, now = notes(), _seen(), _ver(__version__)
-    if now is None:
-        updated = False
-    elif seen is None:                       # before this screen existed nobody kept count
-        updated = used_before
-    else:
-        updated = now > seen
+    updated = now is not None and (seen is None or now > seen)
     show = [s["version"] for s in n] if updated else []
-    return {"version": __version__, "notes": n, "show": show, "first": seen is None}
+    return {"version": __version__, "notes": n, "show": show}

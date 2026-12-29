@@ -156,7 +156,7 @@ def road_materials(pr, y_off, col, log):
         sel = idx[:: max(1, len(idx) // 40)]
         c = P[sel].mean(1)
         n_hit = 0
-        for q in c:
+        for q in c if o.get("name") != "ground plane" else ():             # the studio's own grass under everything is no road
             h = g.height(q[0], q[2], q[1] + 0.5)
             if h is not None and -0.15 < q[1] - h < 0.3:
                 n_hit += 1

@@ -99,6 +99,147 @@ def plane_grass(d):
     return c.most_common(1)[0][0] if c else None
 
 
+WATER = re.compile(r"water(?!mel|proof|loo|ford|barr|tower|tank|truck)|(?<![a-z])(?:sea|lake|ocean|river|pond|lagoon|harbou?r)(?![a-z])", re.I)
+SHEET = 2000.0        # m2: smaller flat pieces are no water worth a hole in the ground
+CELL = 4.0            # m, the grid the ground plane is cut on
+
+
+def is_water(name, picture=None):
+    """a lake or the sea: by its picture's name, or by a clearly blue picture (its mean colour)"""
+    if WATER.search(os.path.splitext(os.path.basename((name or "").replace("\\", "/")))[0]):
+        return True
+    if picture is None:
+        return False
+    r, g, b = picture
+    return b > 1.35 * r and b > 1.1 * g
+
+
+def heights_at(xs, zs, sheets, top=np.inf):
+    """the highest of the sheets [(positions (n, 3) y up, triangles)] over every point of the grid xs, zs, not counting what is higher than top; -inf where there is none"""
+    h = np.full((len(zs), len(xs)), -np.inf)
+    dx, dz = xs[1] - xs[0], zs[1] - zs[0]
+    for pos, idx in sheets:
+        for a, b, c in pos[idx]:
+            det = (b[0] - a[0]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[0] - a[0])
+            if abs(det) < 1e-9:
+                continue
+            lo, hi = np.minimum(np.minimum(a, b), c), np.maximum(np.maximum(a, b), c)
+            i0, i1 = max(int(np.ceil((lo[0] - xs[0]) / dx - 1e-6)), 0), min(int(np.floor((hi[0] - xs[0]) / dx + 1e-6)) + 1, len(xs))
+            j0, j1 = max(int(np.ceil((lo[2] - zs[0]) / dz - 1e-6)), 0), min(int(np.floor((hi[2] - zs[0]) / dz + 1e-6)) + 1, len(zs))
+            if i1 <= i0 or j1 <= j0:
+                continue
+            X, Z = np.meshgrid(xs[i0:i1] - a[0], zs[j0:j1] - a[2])
+            u = (X * (c[2] - a[2]) - Z * (c[0] - a[0])) / det
+            v = ((b[0] - a[0]) * Z - (b[2] - a[2]) * X) / det
+            y = np.where((u >= -1e-6) & (v >= -1e-6) & (u + v <= 1 + 1e-6), a[1] + u * (b[1] - a[1]) + v * (c[1] - a[1]), -np.inf)
+            y[y > top] = -np.inf
+            np.maximum(h[j0:j1, i0:i1], y, out=h[j0:j1, i0:i1])
+    return h
+
+
+def height_of(p, sheets, top=np.inf):
+    """heights_at for single points (n, 2) x, z"""
+    h = np.full(len(p), -np.inf)
+    for pos, idx in sheets:
+        for a, b, c in pos[idx]:
+            det = (b[0] - a[0]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[0] - a[0])
+            if abs(det) < 1e-9:
+                continue
+            X, Z = p[:, 0] - a[0], p[:, 1] - a[2]
+            u, v = (X * (c[2] - a[2]) - Z * (c[0] - a[0])) / det, ((b[0] - a[0]) * Z - (b[2] - a[2]) * X) / det
+            y = a[1] + u * (b[1] - a[1]) + v * (c[1] - a[1])
+            ok = (u >= -1e-6) & (v >= -1e-6) & (u + v <= 1 + 1e-6) & (y <= top)
+            h[ok] = np.maximum(h[ok], y[ok])
+    return h
+
+
+def grow(m, r):
+    """a mask grown by r cells all round (a disc)"""
+    out = m.copy()
+    H, W = m.shape
+    for dj in range(-r, r + 1):
+        w = int((r * r - dj * dj) ** .5)
+        row = np.zeros_like(m)
+        row[max(dj, 0):H + min(dj, 0)] = m[max(-dj, 0):H + min(-dj, 0)]
+        c = np.concatenate([np.zeros((H, 1), np.int32), np.cumsum(row, 1, dtype=np.int32)], 1)
+        i = np.arange(W)
+        out |= c[:, np.minimum(i + w + 1, W)] > c[:, np.maximum(i - w, 0)]
+    return out
+
+
+def shore_for(stand, dry, reach=10):
+    """The author's buildings and trees at land height, over water (St. Petersburg's hangars: they floated 1 m above it). -> how much land
+    each grid point gets for them, 0..1 (over .5 = land): the ground they stand on, joined to the land when that is near"""
+    r1 = grow(stand, 1)
+    a = np.pad(dry | r1, reach)                                 # joined over the gaps up to 2 x reach ..
+    b = np.pad(dry, reach)
+    a, b = ~grow(~grow(a, reach), reach), ~grow(~grow(b, reach), reach)
+    k = slice(reach, -reach)
+    extra = (a & ~b)[k, k] | (r1 & ~dry)                        # .. but only those these things make
+    f = (dry | extra).astype(float)
+    for _ in range(2):                                          # a round edge, no steps
+        p = np.pad(f, 1, mode="edge")
+        f = (p[:-2, 1:-1] + p[2:, 1:-1] + p[1:-1, :-2] + p[1:-1, 2:] + 2 * f) / 6
+    return np.where(grow(extra, 1), f, 0.0)
+
+
+def cut_water(x0, x1, z0, z1, level, water, land, stand=None, road=()):
+    """The studio's ground plane lay over the track's own water, which is a little lower than the road (St. Petersburg: the whole bay was
+    grass). -> the plane's pieces (polygons of x, z) without the places where the track's own water is what NR2003 shows, and the m2 cut away;
+    None = no water under it. The edge follows the shore. Land over the water (water / land = sheets, see heights_at) keeps its grass, and so does
+    what stands on it at land height (stand = points x, z; road = the track's own surface: sheets)."""
+    if not water:
+        return None
+    nx, nz = max(int(np.ceil((x1 - x0) / CELL)), 1), max(int(np.ceil((z1 - z0) / CELL)), 1)
+    xs, zs = np.linspace(x0, x1, nx + 1), np.linspace(z0, z1, nz + 1)
+    w = heights_at(xs, zs, water, level)                        # a blue sky or roof over it is no water
+    g = heights_at(xs, zs, land, level + .5)                    # a roof or a deck over the water is no land
+    wet = w > g
+    more = np.zeros_like(w)
+    if stand is not None and len(stand):
+        m = np.zeros_like(wet)
+        i, j = np.rint((stand[:, 0] - xs[0]) / (xs[1] - xs[0])).astype(int), np.rint((stand[:, 1] - zs[0]) / (zs[1] - zs[0])).astype(int)
+        ok = (i >= 0) & (i <= nx) & (j >= 0) & (j <= nz)
+        m[j[ok], i[ok]] = True
+        m &= w > -np.inf
+        if m.any():
+            more = shore_for(m, ~wet | (heights_at(xs, zs, road) > -np.inf))
+    wet &= more <= .5
+
+    def is_wet(p):
+        a, b = (p[:, 0] - xs[0]) / (xs[1] - xs[0]), (p[:, 1] - zs[0]) / (zs[1] - zs[0])
+        i, j = np.clip(a.astype(int), 0, nx - 1), np.clip(b.astype(int), 0, nz - 1)
+        a, b = a - i, b - j
+        e = (more[j, i] * (1 - a) + more[j, i + 1] * a) * (1 - b) + (more[j + 1, i] * (1 - a) + more[j + 1, i + 1] * a) * b
+        return (e <= .5) & (height_of(p, water, level) > height_of(p, land, level + .5))
+
+    n_wet = wet[:-1, :-1].astype(int) + wet[1:, :-1] + wet[:-1, 1:] + wet[1:, 1:]
+    if (n_wet == 4).sum() * CELL * CELL < SHEET:
+        return None
+    out, left = [], n_wet == 0                                  # whole cells, joined to squares (long strips make many collision triangles)
+    for k in (32, 16, 8, 4, 2, 1):
+        H, W = nz // k, nx // k
+        for j, i in np.argwhere(left[:H * k, :W * k].reshape(H, k, W, k).all((1, 3))) * k:
+            left[j:j + k, i:i + k] = False
+            out.append(np.array([(xs[i], zs[j]), (xs[i + k], zs[j]), (xs[i + k], zs[j + k]), (xs[i], zs[j + k])]))
+    J, I = np.nonzero((n_wet > 0) & (n_wet < 4))                # cells on the shore: where each side crosses it, by halving
+    dj, di = np.array([0, 0, 1, 1]), np.array([0, 1, 1, 0])
+    P = np.stack([xs[I[:, None] + di], zs[J[:, None] + dj]], -1)
+    W = wet[J[:, None] + dj, I[:, None] + di]
+    X = np.zeros_like(P)
+    k, e = np.nonzero(W != np.roll(W, -1, 1))
+    dry, soaked = np.where(W[k, e, None], P[k, (e + 1) % 4], P[k, e]), np.where(W[k, e, None], P[k, e], P[k, (e + 1) % 4])
+    for _ in range(7):
+        m = (dry + soaked) / 2
+        w_ = is_wet(m)
+        dry, soaked = np.where(w_[:, None], dry, m), np.where(w_[:, None], m, soaked)
+    X[k, e] = dry
+    for q in range(len(P)):
+        out.append(np.array([p for c in range(4) for p in ([P[q, c]] if not W[q, c] else []) + ([X[q, c]] if W[q, c] != W[q, (c + 1) % 4] else [])]))
+    area = [abs(np.dot(p[:, 0], np.roll(p[:, 1], -1)) - np.dot(p[:, 1], np.roll(p[:, 0], -1))) / 2 for p in out]
+    return [p for p, a in zip(out, area) if a > .02], float((x1 - x0) * (z1 - z0) - sum(area))
+
+
 def hide_flat_people(d, missing):
     """A cut-out without its picture is a plain grey board where a crowd should stand (Homestead night: people_pit01.mip, 829 m2).
     Not drawn then. Anything a car can hit stays. -> how many"""
@@ -731,6 +872,24 @@ def import_nr2003(store, folder, pid=None, log=print):
         d["meshes"][mid] = {"file": rel, "material": mat, "verts": int(len(pos)), "tris": int(len(idx))}
         return mid
 
+    water, land, placed = [], [], []      # the track's own wide flat pieces (sheets, see cut_water)
+
+    def note_sheet(pos, idx, mat):
+        from PIL import Image
+        pos, idx = np.asarray(pos, np.float64), np.asarray(idx).reshape(-1, 3)
+        n = np.cross(pos[idx[:, 1]] - pos[idx[:, 0]], pos[idx[:, 2]] - pos[idx[:, 0]]) / 2
+        flat = np.abs(n[:, 1]) > .9 * np.maximum(np.linalg.norm(n, axis=1), 1e-9)
+        if np.abs(n[flat, 1]).sum() < SHEET:
+            return
+        rel, mean = (d["materials"].get(mat) or {}).get("texture"), None
+        if rel:
+            try:
+                with Image.open(pr.tex_path(rel)) as im:
+                    mean = np.asarray(im.convert("RGB").resize((16, 16))).reshape(-1, 3).mean(0)
+            except OSError:
+                pass
+        (water if is_water(mat, mean) else land).append((pos, idx[flat]))
+
     def add_obj(name, mesh, group, physics=None, render=True, matrix=None):
         d["objects"].append({"id": f"o{len(d['objects'])}", "name": name, "mesh": mesh, "group": group, "matrix": matrix,
                              "render": render, "physics": physics, "cast_shadows": True})
@@ -812,7 +971,7 @@ def import_nr2003(store, folder, pid=None, log=print):
                 idx = np.asarray(mpart["indices"], np.uint32).reshape(-1, 3)
                 mat = material_for(mpart.get("texture"), colour=mpart.get("colour"))
                 lst.append((add_mesh(pos, idx, None if mpart.get("normals") is None else nr_to_ac(mpart["normals"]), mpart.get("uvs"), mat),
-                            mpart.get("name") or f"part{j}"))
+                            mpart.get("name") or f"part{j}", pos, idx, mat))
             meshes_of[key] = lst
         M = np.eye(4)
         M[:3, :3] = np.asarray(t.get("matrix", np.eye(3)), np.float64) * float(t.get("scale", 1.0))
@@ -825,8 +984,13 @@ def import_nr2003(store, folder, pid=None, log=print):
         A = C @ M @ np.linalg.inv(C)
         col = A.T.reshape(-1).tolist()                      # column-major for the editor
         base = os.path.splitext(fn)[0]
-        for mid, pn in meshes_of[key]:
+        if meshes_of[key]:
+            p = np.concatenate([q[2] for q in meshes_of[key]])
+            placed.append(p @ A[:3, :3].T + A[:3, 3])
+        for mid, pn, pos, idx, mat in meshes_of[key]:
             add_obj(f"{base}#{n_tso} {pn}", mid, base, matrix=col)
+            if np.ptp(pos[:, 0]) * np.ptp(pos[:, 2]) >= SHEET:
+                note_sheet(pos @ A[:3, :3].T + A[:3, 3], idx, mat)
         n_tso += 1
     # NR2003 models only grass strips beside the track: a ground plane under everything (visual; hide it in the editor if
     # unwanted) and the track's own horizon model, so NASCAR 26 (donor scenery hidden) shows no void
@@ -842,8 +1006,8 @@ def import_nr2003(store, folder, pid=None, log=print):
     q = [(j * (nx + 1) + i, j * (nx + 1) + i + 1, (j + 1) * (nx + 1) + i + 1) for j in range(ny) for i in range(nx)] +         [(j * (nx + 1) + i, (j + 1) * (nx + 1) + i + 1, (j + 1) * (nx + 1) + i) for j in range(ny) for i in range(nx)]
     gpa = nr_to_ac(gp)
     gi = face_up(gpa, np.asarray(q, np.int64)).astype(np.uint32)
-    mid = add_mesh(gpa, gi, np.tile([0.0, 1.0, 0.0], (len(gp), 1)), gp[:, :2] / 8.0, material_for(gt, ground="grass"))
-    add_obj("ground plane", mid, "ground", render=True)
+    plane = add_mesh(gpa, gi, np.tile([0.0, 1.0, 0.0], (len(gp), 1)), gp[:, :2] / 8.0, material_for(gt, ground="grass"))
+    add_obj("ground plane", plane, "ground", render=True)
     hz = next((n for n in names if n.lower() == "horiz.3do"), None)
     if hz:
         try:
@@ -858,10 +1022,29 @@ def import_nr2003(store, folder, pid=None, log=print):
                 pos = nr_to_ac(np.asarray(mpart["positions"], float) - [0.0, 0.0, drop])
                 mid = add_mesh(pos, np.asarray(mpart["indices"], np.uint32).reshape(-1, 3), None, mpart.get("uvs"), material_for(mpart.get("texture"), colour=mpart.get("colour"), backdrop=float(np.ptp(pos[:, 1])) > 3.0))
                 add_obj(f"horizon {j}", mid, "horizon", render=True)
+                note_sheet(pos, mpart["indices"], d["meshes"][mid]["material"])
             if skies:
                 log(f"  horizon: {len(skies)} pictures have a sky painted on them: cut away above the skyline, Heat 5's own sky is seen there")
         except Exception as e:
             log(f"  horizon: {e}")
+    x0, z0 = gpa[:, [0, 2]].min(0)
+    x1, z1 = gpa[:, [0, 2]].max(0)
+    level = float(gpa[0, 1])
+    stand = [p[p[:, 1] < level + 1.0][:, [0, 2]] for p in placed if abs(p[:, 1].min() - level - .08) < .35] if water else []
+    road = [(nr_to_ac(s_["positions"]), np.asarray(s_["indices"], np.int64).reshape(-1, 3)) for s_ in ptf.get("surfaces", [])] if stand else []
+    dry = cut_water(x0, x1, z0, z1, level, water, land, np.concatenate(stand) if stand else None, road)
+    if dry:                               # the same mesh written again, so every other piece keeps its number
+        pieces, m2 = dry
+        at = np.cumsum([0] + [len(p) for p in pieces])
+        xz, same = np.unique(np.round(np.concatenate(pieces) if pieces else np.zeros((3, 2)), 3), axis=0, return_inverse=True)
+        gpa = np.stack([xz[:, 0], np.full(len(xz), gpa[0, 1]), xz[:, 1]], -1)
+        gi = np.array([(k, k + c, k + c + 1) for k, p in zip(at, pieces) for c in range(1, len(p) - 1)] or [(0, 1, 2)], np.int64)
+        gi = same.reshape(-1)[gi]
+        gi = face_up(gpa, gi[(gi[:, 0] != gi[:, 1]) & (gi[:, 1] != gi[:, 2]) & (gi[:, 0] != gi[:, 2])]).astype(np.uint32)
+        me = d["meshes"][plane]
+        P.write_mesh(pr.tex_path(me["file"]), gpa, gi, np.tile([0.0, 1.0, 0.0], (len(gpa), 1)), np.stack([gpa[:, 0], -gpa[:, 2]], -1) / 8.0)
+        me.update(verts=len(gpa), tris=len(gi))
+        log(f"  water: {m2:.0f} m2 of the ground under the track are left open, so the track's own water is seen there")
     if broken:
         log(f"  {sum(broken.values())} placement(s) left out, their position is a broken number in the track file: {dict(broken)}")
     log(f"trackside objects: {n_tso} placements of {len(meshes_of)} models" + (f"; missing models: {dict(skipped)}" if skipped else ""))

@@ -32,21 +32,22 @@ const mdLine = (t) => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`([
 const noteBody = (s) => `${s.intro ? `<p class="intro">${mdLine(s.intro)}</p>` : ''}<ul>${s.items.map((i) => (i.startsWith('# ') ? `</ul><p class="grp">${mdLine(i.slice(2))}</p><ul>` : `<li>${mdLine(i)}</li>`)).join('')}</ul>`;
 function whatsNew(r, show) {
   const top = r.notes.filter((s) => show.includes(s.version)), old = r.notes.filter((s) => !show.includes(s.version));
-  const m = modal(r.updated ? 'Track Studio was updated' : "What's new", `<div class="wn">
+  const m = modal(r.updated ? 'Track Studio was updated' : r.welcome ? 'Welcome to Heat 5 Track Studio' : "What's new", `<div class="wn">
     ${r.updated ? '<div class="again"><b>Your finished tracks don\'t change by themselves.</b> Open a project and press Build to get the fixes, then add the new zip in the Heat 5 Mod Manager.</div>' : ''}
+    ${r.welcome ? '<p class="muted">What is in every version so far. Click the version number at the top to read this again.</p>' : ''}
     ${top.map((s) => `<h3>${esc(s.version)}${s.version === r.version ? '<span class="muted">this version</span>' : ''}</h3>${noteBody(s)}`).join('') || '<p class="muted">No notes for this version.</p>'}
     ${old.map((s) => `<details><summary>${esc(s.version)}</summary>${noteBody(s)}</details>`).join('')}
-    <div class="end"><button class="primary" id="wn-ok">${r.updated ? 'Got it' : 'Close'}</button></div></div>`);
+    <div class="end"><button class="primary" id="wn-ok">${r.updated || r.welcome ? 'Got it' : 'Close'}</button></div></div>`);
   m.scrollTop = 0;
   $('#wn-ok', m).onclick = () => $('#m-close').click();
 }
 $('#ver').onclick = async () => {
   try { const r = await get('/api/whats_new'); whatsNew(r, r.notes.map((s) => s.version)); } catch (e) { toast(e.message, true); }
 };
-async function whatsNewOnce() {              // after an update: once, on the home page
+async function whatsNewOnce() {              // at the first start and after an update: once, on the home page
   const r = await get('/api/whats_new');
-  if (r.show.length) whatsNew({ ...r, updated: true }, r.show);
-  if (r.show.length || r.first) await post('/api/whats_new/seen');
+  if (r.show.length) whatsNew({ ...r, updated: !r.new_user, welcome: r.new_user }, r.show);
+  if (r.show.length) await post('/api/whats_new/seen');
 }
 
 // ================================================================ home
@@ -171,17 +172,49 @@ $('#imp-folder').onclick = async () => { const r = await post('/api/browse', { k
 window.studioDrop = (paths) => { window.studioDragOver(false); if (S.pid) { toast('Go back to the home page to add a track', true); return; } addTrack(paths[0]); };
 window.studioDragOver = (on) => { $('#dropbox')?.classList.toggle('over', !!on); };
 
+// ---- the NH5 Track Line Editor on a finished track (its own page over the studio's: an open project stays as it is)
+export function openLineEditor(zip, after) {
+  const name = String(zip).split(/[\\/]/).pop();
+  const el = document.createElement('div');
+  el.id = 'line-editor';
+  el.innerHTML = `<header class="bar"><button class="ghost icon" title="Back to the studio">&#9664;</button><div class="tt"><span class="title">Track Line Editor</span><span class="sub">${esc(name.replace(/\.zip$/i, ''))}</span></div>
+    <span class="grow"></span><span class="muted small">Works on the finished track. Building the project again makes a new track: the editor then offers to put your lines and walls back.</span></header>
+    <iframe src="/lineeditor/editor.html?zip=${encodeURIComponent(name)}"></iframe>`;
+  document.body.appendChild(el);
+  let saved = false;
+  const heard = (e) => { if (e.origin === location.origin && e.data?.lineeditor?.saved) { saved = true; toast('Saved into ' + name); } };
+  addEventListener('message', heard);
+  el.querySelector('button').onclick = () => {
+    const w = el.querySelector('iframe').contentWindow;
+    if (w.studioDirty?.() && !confirm('There are changes you have not saved into the track. Leave without saving?')) return;
+    removeEventListener('message', heard); el.remove();
+    loadBuilds(); if (after) after(saved);
+  };
+  el.querySelector('iframe').onload = (e) => e.target.contentWindow.focus();
+}
+$('#le-open').onclick = () => { if ($('#le-pick').value) openLineEditor($('#le-pick').value); };
+$('#le-file').onclick = async () => {
+  const p = (await post('/api/browse', { kind: 'archive', title: 'Pick a track zip made with the studio' }).catch(() => ({}))).path;
+  if (!p) return;
+  try { openLineEditor((await post('/api/lineedit/adopt', { path: p })).name); } catch (e) { toast(e.message, true); }
+};
+
 // ---- finished tracks: H5 Core mod zips in the finished-tracks folder
 async function loadBuilds() {
   let b;
   try { b = (await get('/api/builds')).builds; } catch (e) { $('#builds').innerHTML = `<div class="muted">${esc(e.message)}</div>`; return; }
+  const zips = b.filter((z) => z.zip), was = $('#le-pick').value;
+  $('#le-pick').innerHTML = zips.length ? zips.map((z) => `<option value="${esc(z.zip)}">${esc(z.name)}</option>`).join('') : '<option value="">No finished tracks yet</option>';
+  if (zips.some((z) => z.zip === was)) $('#le-pick').value = was;
+  $('#le-open').disabled = !zips.length;
   $('#builds').innerHTML = b.length ? b.map((z, k) => `<div class="card">
       <div><span class="t">${esc(z.name)}</span> <span class="tag">${esc(z.version || '?')}</span></div>
       <div class="s">${z.base ? 'built inside ' + esc(z.base) + ' · ' : ''}${esc(z.built || '')} · ${(z.size / 1e6).toFixed(0)} MB</div>
       <div class="s">${esc(z.zip || z.folder)}${z.zip ? '' : ' (folder from an older build: build again for a zip)'}</div>
-      <div class="row2"><button class="small" data-reveal="${k}">Show in Explorer</button>${z.zip ? `<button class="small" data-copy="${k}" title="Copy the zip's full path">Copy zip path</button>` : ''}</div>
+      <div class="row2">${z.zip ? `<button class="small" data-line="${k}" title="Fix this track: AI line, one slow corner, invisible walls, pit road, cameras, crowd, lights">Track Line Editor</button>` : ''}<button class="small" data-reveal="${k}">Show in Explorer</button>${z.zip ? `<button class="small" data-copy="${k}" title="Copy the zip's full path">Copy zip path</button>` : ''}</div>
     </div>`).join('') : '<div class="muted">No finished tracks yet. Open a project and press Build: its H5 Core mod zip lands in the folder above.</div>';
   for (const x of $('#builds').querySelectorAll('[data-reveal]')) x.onclick = () => post('/api/reveal', { path: b[+x.dataset.reveal].zip || b[+x.dataset.reveal].folder }).catch((e) => toast(e.message, true));
+  for (const x of $('#builds').querySelectorAll('[data-line]')) x.onclick = () => openLineEditor(b[+x.dataset.line].zip);
   for (const x of $('#builds').querySelectorAll('[data-copy]')) x.onclick = () => { navigator.clipboard.writeText(b[+x.dataset.copy].zip).then(() => toast('Path copied'), () => prompt('Zip path:', b[+x.dataset.copy].zip)); };
 }
 $('#bm-refresh').onclick = loadBuilds;
@@ -1103,7 +1136,7 @@ addEventListener('keydown', (e) => {
 addEventListener('beforeunload', () => { if (S.pid) navigator.sendBeacon(`/api/p/${S.pid}/flush`, '{}'); });
 
 initSteps({ S, post, get, toast, modal, play, setHistory, setEditMode, select, renderProps, trackTool, trackSet, apply, addCamera,
-  goToFinding, showIssues, showSettings, followJob, setView, changeOutput, changeGame, NO_GAME });
+  goToFinding, showIssues, showSettings, followJob, setView, changeOutput, changeGame, openLineEditor, NO_GAME });
 
 // ---- start
 const m = /project=([\w-]+)/.exec(location.hash);

@@ -28,6 +28,8 @@ The studio never changes your game itself.
 - **Fits the game**: short pit roads get as many stalls as fit and the field is capped to match; car setups are geared for
   the track's top speed.
 - **Test drive & teach the AI**: drive practice laps on your track, and the AI learns your line and speeds.
+- **Fix a finished track** in the built-in Track Line Editor: slow the AI in one corner only, close holes with invisible walls, move
+  the AI line and pit road, set cameras, crowd and night lights.
 - **Quick rebuilds**: only what changed is built again. A new name or picture takes seconds.
 - **Updates itself**: every start checks this page for a new version.
 

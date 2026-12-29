@@ -527,6 +527,46 @@ def all_builds():
     return out
 
 
+def _line_project(name):
+    """The folder of the project a finished track was built from (None when it is not on this PC)."""
+    from .h5 import lineedit as LE, modfolder as MF
+    pid = (MF._ours(LE.zip_path(name)) or {}).get("project")
+    d = os.path.join(projects_dir(), pid) if pid and SAFE_ID.match(pid) else None
+    return d if d and os.path.isdir(d) else None
+
+
+def job_line_save(rfile, length):
+    """The line editor's save: u32 json length, json, then the new bytes. Kept in a file first (a track can be hundreds of MB)."""
+    import tempfile
+    from .h5 import lineedit as LE
+    os.makedirs(paths.get("work_dir"), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix="lineedit_", suffix=".tmp", dir=paths.get("work_dir"))
+    try:
+        with os.fdopen(fd, "wb") as f:
+            left = length
+            while left:
+                b = rfile.read(min(left, 1 << 20))
+                if not b:
+                    raise ProjectError("the save arrived incomplete: nothing was changed")
+                f.write(b)
+                left -= len(b)
+        with open(tmp, "rb") as f:
+            n = struct.unpack("<I", f.read(4))[0]
+            head = json.loads(f.read(n))
+        name = str(head.get("name") or "")
+        LE.zip_path(name)
+    except BaseException:
+        os.remove(tmp)
+        raise
+
+    def work(job):
+        try:
+            return LE.save(name, head, tmp, 4 + n, _line_project(name), job.log)
+        finally:
+            os.remove(tmp)
+    return run_job(f"Save {name[:-4]}", work)
+
+
 def reveal(path):
     """Show a built mod / zip (or a project file) in Explorer: only inside the projects or the finished-tracks folder."""
     p = os.path.abspath(path or "")
@@ -822,6 +862,10 @@ class Handler(BaseHTTPRequestHandler):
         parts, q = self._route()
         if not parts or parts[0] != "api":
             rel = "/".join(parts) or "index.html"
+            if rel == "lineeditor/editor.html":      # the page as its author made it, plus the studio's part that hands it the track
+                page = open(os.path.join(WEB, "lineeditor", "editor.html"), encoding="utf-8").read()
+                cut = page.rindex("</body>")
+                return self._send(200, page[:cut] + '<script src="/lineeditor/bridge.js"></script>\n' + page[cut:], "text/html; charset=utf-8")
             full = os.path.normpath(os.path.join(WEB, rel))
             if not full.startswith(os.path.normpath(WEB) + os.sep):
                 return self._send(403, {"error": "forbidden"})
@@ -831,7 +875,17 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"version": __version__, "projects_dir": projects_dir(), "check": paths.check(), "paths": paths.summary()})
         if a == ["whats_new"]:
             from . import whatsnew as WN
-            return self._send(200, WN.view(USED_BEFORE or bool(paths._saved()) or bool(project_cards())))
+            return self._send(200, dict(WN.view(), new_user=WN.never_seen() and not (USED_BEFORE or paths._saved() or project_cards())))
+        if a and a[0] == "lineedit":
+            from .h5 import lineedit as LE
+            name = (q.get("zip") or [""])[0]
+            try:
+                if a[1:] == ["info"]:
+                    return self._send(200, LE.info(name, _line_project(name)))
+                if a[1:] == ["data"]:
+                    return self._send(200, LE.read_range(LE.zip_path(name), int(q["start"][0]), int(q["end"][0]), q["stamp"][0]), "application/octet-stream")
+            except LE.LineEditError as e:
+                raise ProjectError(str(e)) from None
         if a == ["projects"]:
             return self._send(200, project_cards())
         if a == ["library"]:
@@ -912,8 +966,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def _post(self):
         parts, q = self._route()
-        body = self._json()
         a = parts[1:] if parts and parts[0] == "api" else []
+        if a == ["lineedit", "save"]:
+            from .h5 import lineedit as LE
+            try:
+                return self._send(200, {"job": job_line_save(self.rfile, int(self.headers.get("Content-Length") or 0)).id})
+            except LE.LineEditError as e:
+                raise ProjectError(str(e)) from None
+        body = self._json()
+        if a and a[0] == "lineedit":
+            from .h5 import lineedit as LE
+            try:
+                if a[1:] == ["adopt"]:
+                    return self._send(200, {"name": LE.adopt(str(body.get("path") or ""))})
+                if a[1:] == ["restore"]:
+                    return self._send(200, {"ok": LE.restore(str(body.get("name") or ""))})
+                if a[1:] == ["export"]:
+                    return self._send(200, {"path": LE.export(str(body.get("name") or ""), str(body.get("text") or ""))})
+            except LE.LineEditError as e:
+                raise ProjectError(str(e)) from None
         if a == ["browse"]:
             if BROWSE_HOOK is None:
                 return self._send(200, {"path": "", "native": False})

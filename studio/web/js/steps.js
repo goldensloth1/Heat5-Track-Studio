@@ -588,6 +588,7 @@ function drawBuildStatus() {
     box.innerHTML = `<div class="issue ok" style="display:block"><b style="font-size:15px">✓ The track is ready</b> (took ${fmtTime(BUILD.secs)})<br>
       ${BUILD.zip ? `H5 Core mod zip: <code style="word-break:break-all">${esc(BUILD.zip)}</code><br>` : ''}
       Add it in the Heat 5 Mod Manager (<b>Mods Folder… &gt; Add zip</b>), then start the game.</div>`;
+    if (BUILD.zip) box.firstElementChild.appendChild(btn('Fine-tune it in the Track Line Editor', () => C.openLineEditor(BUILD.zip, () => { St.builds = null; loadMine(); }), 'primary'));
     if (BUILD.zip || BUILD.mod) box.firstElementChild.appendChild(btn('Show in Explorer', () => C.post('/api/reveal', { path: BUILD.zip || BUILD.mod }).catch((e) => C.toast(e.message, true))));
   } else if (BUILD.state === 'failed') {
     box.innerHTML = `<div class="issue bad" style="display:block"><b>The build stopped</b><br>${esc(BUILD.error || '')}<br><span class="small">Open the build log below: its last lines say why.</span></div>`;
@@ -659,9 +660,11 @@ function tabBuild(b) {
   const mine = St.builds || [];
   if (mine.length) {
     b.appendChild(h('<h4>Built</h4>'));
+    b.appendChild(h('<p class="muted small">Something not right when you race it? The <b>Track Line Editor</b> fixes the finished track without building again: slow the AI in one corner, close a hole with an invisible wall, move the AI line, pit road, cameras, crowd or lights.</p>'));
     for (const z of mine) {
       const li = h(`<div class="box" style="padding:8px 10px"><div><b>${esc(z.name)}</b> <span class="tag">${esc(z.version || '?')}</span> <span class="muted small">${esc(z.built || '')} · ${(z.size / 1e6).toFixed(0)} MB</span></div><div class="muted small" style="word-break:break-all">${esc(z.zip || z.folder)}</div></div>`);
-      li.appendChild(row(btn('Show in Explorer', () => C.post('/api/reveal', { path: z.zip || z.folder }).catch((e) => C.toast(e.message, true)))));
+      li.appendChild(row(...(z.zip ? [btn('Track Line Editor', () => C.openLineEditor(z.zip, () => { St.builds = null; loadMine(); }))] : []),
+        btn('Show in Explorer', () => C.post('/api/reveal', { path: z.zip || z.folder }).catch((e) => C.toast(e.message, true)))));
       b.appendChild(li);
     }
   } else if (St.builds === null) loadMine();
