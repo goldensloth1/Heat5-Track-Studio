@@ -20,7 +20,7 @@ authors don't allow conversions or re-uploads, please keep your build to yoursel
 
 ## Track Line Editor
 
-The NH5 Track Line Editor (`studio/web/lineeditor/editor.html`) was made by a fellow Heat 5 modder and is included with
+The NH5 Track Line Editor (`studio/web/lineeditor/editor.html`) was made by fellow Heat 5 modder **Primetime** and is included with
 their permission. It is their work: the studio's MIT license does not cover that file, so please ask them before using it elsewhere.
 
 ## Built with

@@ -1,4 +1,4 @@
-"""The NH5 Track Line Editor (a separate tool by a Heat 5 modder, used with permission) on finished tracks.
+"""The NH5 Track Line Editor (a separate tool by Heat 5 modder Primetime, used with permission) on finished tracks.
 
 The editor is studio/web/lineeditor/editor.html, shipped as its author made it; bridge.js (added when the page is served) gives it the
 track file out of a finished mod zip and hands the changed file back here. This module does the file side:

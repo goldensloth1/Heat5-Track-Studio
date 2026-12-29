@@ -4,7 +4,7 @@
 
 Fix a finished track, and water that was grass.
 
-- **New: the Track Line Editor.** A tool by a fellow Heat 5 modder, built in with their permission. It changes a track after it was built, without building
+- **New: the Track Line Editor.** A tool by fellow Heat 5 modder **Primetime**, built in with their permission. It changes a track after it was built, without building
   it again. Open it from the home page (**Fix a finished track**), from a track under Finished tracks, or from the Build step when a build is done.
 - **Slow AI in a Turn**: the AI is too fast in one corner? Slow only that corner; the rest of the lap keeps its speed.
 - **Draw Blocking Wall**: a hole you can drive through? Close it with an invisible wall. The wall is saved in the track itself, so there is nothing else to install.
