@@ -34,6 +34,7 @@ from . import catalog as CAT
 from . import dirt as DIRT
 from . import linemark
 from . import stalls as STALL
+from .. import pitroom as PITROOM
 from .common import Ground, game_drops, left_of, lonidx, lonidx_drops, near, seg_cross, seg_hits, tangents, to_h5
 
 GHOST_DY = 0.244
@@ -1829,6 +1830,13 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True, step=STEP, pit_apart=Fa
         v_cup = slow_spots(v_cup, seg, st["ai_slow"])
         cup = float((seg / np.maximum((v_cup + np.roll(v_cup, -1)) / 2, 0.5)).sum())
         log(f"  AI slower at {len(st['ai_slow'])} places (settings.ai_slow): Cup ghost lap now {cup:.2f} s")
+    if st.get("ai_corners"):
+        from . import corners as CORNERS
+        ch_ = CORNERS.factors(d, st["ai_corners"])
+        if ch_:
+            v_cup = CORNERS.apply(v_cup, seg, ch_, slow_spots)
+            cup = float((seg / np.maximum((v_cup + np.roll(v_cup, -1)) / 2, 0.5)).sum())
+            log("  AI speed corner by corner: " + ", ".join(f"{c['name']} {(f - 1) * 100:+.0f}%" for c, f in ch_) + f": Cup ghost lap now {cup:.2f} s")
     log(f"  Cup ghost lap {cup:.2f} s (model {t_model:.2f} s{', editor target' if target else ''}; speed shape from "
         f"{shape}), top {v_cup.max() * 2.237:.0f} mph, slowest {v_cup.min() * 2.237:.0f} mph")
     gl = {LEAGUES[k]: v for k, v in ((0, fx["ghosts"].get("Cup")), (1, fx["ghosts"].get("Xfinity")), (2, fx["ghosts"].get("Truck")))}
@@ -2068,9 +2076,30 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True, step=STEP, pit_apart=Fa
     along = lambda sv: float(np.interp(sv, s_pl, along_))
     made = {}
 
+    # stalls the build adds or moves: on pavement and on the same piece of pit road as the track's own, not beyond a barrier across the row
+    # nor in the grass (Montreal: one squeezed in front of a barrier, three behind it, and room for ten at the row's other end)
+    paved_ = np.ones(len(PL), bool)
+    base_ = own if len(own) > 1 else ss
+    if len(base_) > 1:
+        def on_road(P_):
+            out = []
+            for q in P_:
+                f, h = g_full.height(q[0], q[2], q[1] + 1.0), g_all.height(q[0], q[2], q[1] + 1.0)
+                out.append(f is not None and (h is None or f >= h - 0.05))
+            return np.array(out, bool)
+        ok_, cut_, road_ = PITROOM.spots(row_, on_road, col["wall_v"][col["wall_t"]] if len(col["wall_t"]) else np.zeros((0, 3, 3)))
+        a_, b_ = (int(np.clip(np.searchsorted(s_pl, x - STALL.BACK), 0, len(PL) - 1)) for x in (base_[0], base_[-1]))
+        if road_[a_:b_ + 1].mean() >= 0.6:                       # else the track's own stand on grass or dirt too
+            i_, j_ = PITROOM.stretch(ok_, cut_, a_, b_)
+            z_lo, z_hi = max(lo_lim, float(s_pl[i_]) + STALL.BACK), min(hi_lim, float(s_pl[j_]) + STALL.BACK)
+            if (z_hi - z_lo) / min_gap + 1 >= min(MIN_FIELD, n_st):
+                paved_ = road_
+                lo_lim, hi_lim = z_lo, z_hi
+                lo_all, hi_all = max(lo_all, z_lo), min(hi_all, z_hi)
+
     def good(sv):
         made[round(sv, 3)] = r = make_stall(sv)
-        return not r[2]
+        return not r[2] and bool(paved_[int(np.clip(np.searchsorted(s_pl, sv - STALL.BACK), 0, len(PL) - 1))])
     # no stalls round a tight bend of a narrow pit road when the field fits on the rest of it: a car in its stall there leaves no way
     # past (Highlands short: the whole field stood behind one car)
     bend_ = curvature(PL[::2], 4) if len(PL) > 40 else np.zeros(len(PL[::2]))

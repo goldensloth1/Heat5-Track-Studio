@@ -405,11 +405,13 @@ class SurfaceGrid:
         return out
 
 
-def fill_stalls(lane, stalls, count=40, side=None):
+def fill_stalls(lane, stalls, count=40, side=None, room=None):
     """More pit stalls along the same row (a full field needs a stall per car), `count` in all. The track's own stay where they are
     painted when a car fits between them (5.5 m), the new ones ({"added": True}) go into the row's gaps and on at its ends at the
     same spacing; else, or when the lane is too short for that, evenly by arc length between the first and the last one, at their median
-    distance beside the lane. lane: (N,3) entry -> exit, stalls: [{"p", "yaw"}]. Returns the new list (unchanged if it already has `count`)."""
+    distance beside the lane. lane: (N,3) entry -> exit, stalls: [{"p", "yaw"}]. Returns the new list (unchanged if it already has `count`).
+    room: (paved(points), wall triangles) (pitroom.of_project): new ones only on pavement, clear of walls and on the same piece of pit road as
+    the track's own; then it can be fewer than `count`."""
     lane = np.asarray(lane, np.float64)
     if len(stalls) >= count or len(lane) < 2 or len(stalls) < 2:
         return stalls
@@ -425,7 +427,7 @@ def fill_stalls(lane, stalls, count=40, side=None):
     if min(n_l, n_r) >= 2 and min(n_l, n_r) >= 0.2 * len(lat):
         left = n_l > n_r or (n_l == n_r and side != "right")
         one = [st for st, v in zip(stalls, lat) if (v > 0) == left]
-        return fill_stalls(lane, one, count, side) if 2 <= len(one) < len(stalls) else one
+        return fill_stalls(lane, one, count, side, room) if 2 <= len(one) < len(stalls) else one
     at = s[k] + np.array([np.dot((p - lane[i])[[0, 2]], t[i][[0, 2]]) for p, i in zip(P, k)])
     o = np.argsort(at)
     off = float(np.median(lat))
@@ -443,6 +445,32 @@ def fill_stalls(lane, stalls, count=40, side=None):
         return {"p": np.round(c + l * w, 3).tolist(), "yaw": float(np.arctan2(d[0], d[2])), "added": True}
     q = at[o]
     pitch = float(np.median(np.diff(q))) if len(q) > 2 else 0.0
+    if room is not None and s[-1] > 20:
+        from . import pitroom as PR
+        at_ = np.arange(5.0, s[-1] - 5.0, 1.0)
+        ok, cut, road = PR.spots([place(x)["p"] for x in at_], *room)
+        a, b = (int(np.clip(round(x - 5.0), 0, len(at_) - 1)) for x in (q[0], q[-1]))
+        if np.mean(road[a:b + 1]) < 0.6:                          # the track's own stand on grass or dirt: so can the others
+            ok, cut, road = PR.spots([place(x)["p"] for x in at_], lambda P: np.ones(len(P), bool), room[1])
+        lo, hi = PR.stretch(ok, cut, a, b)
+        lo, hi = min(float(at_[lo]), float(q[0])), max(float(at_[hi]), float(q[-1]))
+        for m_ in (8.0, 6.0, 4.0, 2.0):                            # a little room to the wall or the grass at both ends, when the row still fits
+            a_, b_ = lo + m_, hi - m_
+            if int((b_ - a_) / 7.5) + 1 >= count:
+                lo, hi = a_, b_
+                break
+        fine = lambda x: q[0] <= x <= q[-1] or bool(ok[int(np.clip(round(x - 5.0), 0, len(at_) - 1))])
+        most = int((hi - lo) / 7.5) + 1                            # as many as fit there with room to pull out (6 m apart: Adelaide, 98 of 128 stops served)
+        new = more_in_row(q, count, min(pitch, 9.0), lo, hi, fine) if pitch >= 5.5 else []
+        if len(q) + len(new) >= min(count, most):
+            rows = [(float(at[i]), dict(stalls[i])) for i in o] + [(x, place(x)) for x in new]
+            return [r for _, r in sorted(rows, key=lambda r: r[0])]
+        even = [x for x in np.linspace(lo, hi, min(count, most)) if fine(x)]
+        if len(even) > len(q) + len(new):
+            return [place(x) for x in even]
+        if len(q) + len(new) >= 20:
+            rows = [(float(at[i]), dict(stalls[i])) for i in o] + [(x, place(x)) for x in new]
+            return [r for _, r in sorted(rows, key=lambda r: r[0])]
     if pitch >= 5.5:
         pitch = min(pitch, 9.0)
         new = more_in_row(q, count, pitch, 5.0, s[-1] - 5.0)
@@ -452,20 +480,21 @@ def fill_stalls(lane, stalls, count=40, side=None):
     return [place(x) for x in np.linspace(s[k].min(), s[k].max(), count)]
 
 
-def more_in_row(q, count, pitch, lo, hi):
-    """Stations for the stalls missing to `count` in the row q (sorted, m): in its gaps, then on at both ends in turn, within lo .. hi."""
+def more_in_row(q, count, pitch, lo, hi, fine=lambda x: True):
+    """Stations for the stalls missing to `count` in the row q (sorted, m): in its gaps, then on at both ends in turn, within lo .. hi
+    and only where fine(station) (up to 10 m further on when it isn't)."""
     new = []
     for a, b in zip(q[:-1], q[1:]):
         m = int((b - a) / pitch + 0.1) - 1
         new += [float(a + (b - a) * i / (m + 1)) for i in range(1, m + 1)]
     new = new[:max(count - len(q), 0)]
-    a, b = float(q[0]), float(q[-1])
-    while len(q) + len(new) < count and (a - pitch >= lo or b + pitch <= hi):
-        if b + pitch <= hi:
-            b += pitch
-            new.append(b)
-        if a - pitch >= lo and len(q) + len(new) < count:
-            a -= pitch
-            new.append(a)
+    ends = [float(q[-1]), float(q[0])]
+    while len(q) + len(new) < count and any(e is not None for e in ends):
+        for j, sg in ((0, 1.0), (1, -1.0)):
+            if ends[j] is None or len(q) + len(new) >= count:
+                continue
+            ends[j] = next((x for x in (ends[j] + sg * (pitch + d) for d in np.arange(0.0, 10.5, 0.5)) if lo <= x <= hi and fine(x)), None)
+            if ends[j] is not None:
+                new.append(float(ends[j]))
     return new
 

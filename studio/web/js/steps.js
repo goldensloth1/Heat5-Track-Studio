@@ -20,7 +20,7 @@ const RULE_STEP = {
   'X-04': 'surfaces', 'C-02': 'surfaces', 'C-03': 'surfaces', 'C-04': 'surfaces',
   'C-05': 'look', 'C-06': 'look', 'X-07': 'look', 'X-08': 'look', 'X-10': 'look',
   'X-01': 'ai', 'X-09': 'ai', 'T-08': 'ai', 'D-01': 'ai', 'D-02': 'ai', 'D-05': 'ai', 'D-07': 'ai', 'C-01': 'ai', 'C-07': 'ai', 'H-05': 'ai',
-  'X-02': 'pits', 'T-07': 'pits', 'T-11': 'pits', 'T-12': 'pits', 'T-13': 'pits', 'T-14': 'info', 'H-03': 'pits', 'H-04': 'pits', 'P-40': 'pits',
+  'X-02': 'pits', 'T-07': 'pits', 'T-11': 'pits', 'T-12': 'pits', 'T-13': 'pits', 'T-20': 'pits', 'T-14': 'info', 'H-03': 'pits', 'H-04': 'pits', 'P-40': 'pits',
   'X-03': 'start',
   'D-12': 'info', 'D-14': 'info', 'D-15': 'info',
   'X-00': 'build', 'C-09': 'build', 'H-01': 'build', 'H-02': 'build', 'H-06': 'build',
@@ -390,6 +390,36 @@ const AI_PRESETS = [['stock', 'Stock', 'As the base track has it', { ...AI_DEF }
   ['racy', 'Racy', 'A bit quicker, passes sooner', { speed: 1.02, corner: 1.03, wall_gap: 0.5, smooth: 0.3, aggression: 2.0, grip: 1.05 }],
   ['wild', 'Wild', 'Fast, on the edge, three wide', { speed: 1.04, corner: 1.05, wall_gap: 0.3, smooth: 0.2, aggression: 3.5, grip: 1.08 }]];
 const pct = (v) => (v >= 1 ? '+' : '') + Math.round((v - 1) * 100) + '%';
+// corner by corner (studio/h5/corners.py): settings.ai_corners = [{at: the corner's middle, f: speed factor}]
+function cornerBox(s) {
+  const S = C.S, box = h('<div class="box"><div class="bh"><b>Corner by corner</b><span class="pill blue">in the track</span></div></div>');
+  const cs = St.ai?.corners, set = (s.ai_corners || []).filter((x) => x && x.at);
+  if (!cs) { box.appendChild(h('<p class="muted small">Looking for the corners…</p>')); return box; }
+  if (!cs.length) { box.appendChild(h('<p class="muted small">No corners found on the racing line.</p>')); return box; }
+  const near = (c, x) => Math.hypot(c.at[0] - x.at[0], c.at[2] - x.at[2]);
+  const mine = (c) => set.find((x) => near(c, x) < 80 && cs.every((o) => near(o, x) >= near(c, x)));
+  const go = (i) => { St.corner = i; if (i != null) S.vp.lookAt(cs[i].at, Math.max(90, Math.min(260, cs[i].radius * 1.6))); drawStep(); };
+  const put = (c, f) => { const old = mine(c), rest = set.filter((x) => x !== old); setSettings({ ai_corners: Math.abs(f - 1) < 0.005 ? rest : rest.concat([{ at: c.at, f }]) }); };
+  box.appendChild(h('<p class="muted small" style="margin:0 0 6px">Click a corner to see it, then make the AI faster or slower there. The rest of the lap stays as it is.</p>'));
+  const list = h('<div class="corners"></div>');
+  cs.forEach((c, i) => {
+    const f = mine(c)?.f || 1;
+    list.appendChild(btn(`T${c.n}${f !== 1 ? ' ' + pct(f) : ''}`, () => go(i), (St.corner === i ? 'on ' : '') + (f > 1 ? 'up' : f < 1 ? 'down' : ''), `${c.name}: ${c.dir}, ${c.deg}°`));
+  });
+  box.appendChild(list);
+  const c = cs[St.corner];
+  if (c) {
+    const f = mine(c)?.f || 1, mph = (v) => (c.mph ? ` · about ${Math.round(c.mph * v)} mph` : '');
+    box.appendChild(slider(`${c.name} (${c.dir})`, f, 0.7, 1.2, 0.01, (v) => (v === 1 ? 'normal' : pct(v)) + mph(v), (v) => put(c, v),
+      'Left = slower, less grip. Right = faster, more grip. They brake for a slower corner on their own.'));
+    const n = cs.length;
+    box.appendChild(row(btn('‹ Turn before', () => go((St.corner + n - 1) % n)), btn('Next turn ›', () => go((St.corner + 1) % n))));
+    if (f !== 1) box.appendChild(btn(`${c.name} back to normal`, () => put(c, 1), 'full'));
+  }
+  if (set.length > 1 || (set.length && !(c && mine(c)))) box.appendChild(btn('All corners back to normal', () => setSettings({ ai_corners: [] }), 'full'));
+  return box;
+}
+
 function tabAI(b) {
   const S = C.S, s = S.docs.settings || {}, t = S.docs.track, L = t.line || {};
   const A = Object.assign({}, AI_DEF, s.ai || {});
@@ -413,6 +443,7 @@ function tabAI(b) {
   if (lap) pace.appendChild(stat('Lap at the line speeds', `${lap.toFixed(2)} s · ${(Math.min(...L.speed) * MPH).toFixed(0)}–${(Math.max(...L.speed) * MPH).toFixed(0)} mph`));
   else pace.appendChild(stat('Speeds', 'worked out at build'));
   b.appendChild(pace);
+  b.appendChild(cornerBox(s));
   const line = h('<div class="box"><div class="bh"><b>Racing line</b><span class="pill blue">in the track</span></div></div>');
   line.appendChild(slider('Room from the walls', A.wall_gap, 0, 4, 0.1, (v) => v ? `${v.toFixed(1)} m` : 'as drawn', (v) => setAI({ wall_gap: v }),
     'Keeps their line this much further from walls and the track edge.'));

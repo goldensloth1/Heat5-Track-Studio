@@ -8,7 +8,7 @@ import os
 import shutil
 import time
 
-from ..core.project import Project
+from ..core.project import Project, write_json
 from .. import __version__
 
 
@@ -53,6 +53,21 @@ class _V1Store:
         return P1.Project(self.folder)
 
 
+def stalls_with_room(pr, log=print):
+    """The pit stalls the importer added, laid where the pit road has room for them (pitroom.py)"""
+    from .. import pitroom
+    try:
+        new = pitroom.refill(pr, log)
+        if new:
+            import json
+            pr.track["pit"]["stalls"] = json.loads(json.dumps(new, default=lambda x: x.tolist() if hasattr(x, "tolist") else float(x)))
+            for f in (pr.p("source", "track.json"), pr.p("track.json")):
+                write_json(f, pr.track)
+    except Exception as e:                                       # never a reason to lose an import: the build checks every stall again
+        log(f"pit stalls: left as they were ({type(e).__name__}: {e})")
+    return pr
+
+
 def import_nr2003(folder, project_folder, pid, log=print):
     from .nr2003.importer import import_nr2003 as nr_import
     from . import convert_v1
@@ -71,7 +86,7 @@ def import_nr2003(folder, project_folder, pid, log=print):
     pr = Project.create(project_folder, pid, d.get("name") or pid, source=d.get("source"), scene=scene, track=track,
                         settings=settings, import_info=info)
     shutil.rmtree(scratch, ignore_errors=True)
-    return pr
+    return stalls_with_room(pr, log)
 
 
 def import_ac(folder, project_folder, pid, layout=None, log=print):
@@ -84,5 +99,6 @@ def import_ac(folder, project_folder, pid, layout=None, log=print):
     name, scene, track, settings, report = ac_import(store, folder, layout=layout, log=log)
     info = {"importer": "ac (importer2)", "studio": __version__, "time": time.strftime("%Y-%m-%d %H:%M:%S"),
             "seconds": round(time.time() - t0, 1), "report": report, "files": source_files(folder)}
-    return Project.create(project_folder, pid, name, source={"kind": "ac", "path": folder, "layout": layout}, scene=scene,
-                          track=track, settings=settings, import_info=info)
+    pr = Project.create(project_folder, pid, name, source={"kind": "ac", "path": folder, "layout": layout}, scene=scene,
+                        track=track, settings=settings, import_info=info)
+    return stalls_with_room(pr, log)

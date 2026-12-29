@@ -377,7 +377,8 @@ def track_tool(pr, body):
         count = int(body.get("count") or 40)
         if len(pit.get("stalls") or []) < 2:
             raise ProjectError("fill needs at least 2 stalls to set the row (place two first)")
-        new = G.fill_stalls(pit.get("lane") or [], pit.get("stalls") or [], count=count, side=pit.get("side"))
+        from . import pitroom
+        new = G.fill_stalls(pit.get("lane") or [], pit.get("stalls") or [], count=count, side=pit.get("side"), room=pitroom.of_project(pr))
         new = json.loads(json.dumps(new, default=lambda x: x.tolist() if hasattr(x, "tolist") else float(x)))
         return f"Fill pit stalls to {count}", [{"doc": "track", "path": ["pit", "stalls"], "old": pit.get("stalls"), "new": new}], {}
     if tool == "auto_gates":
@@ -786,6 +787,8 @@ def ai_info(pid):
     out["base"]["name"] = DN.entry(did)["display"] if did else None
     out["presets"] = aitune.PRESETS
     out["limits"] = aitune.LIMITS
+    from .h5 import corners
+    out["corners"] = corners.info(pr.track, pr.settings or {})
     return out
 
 

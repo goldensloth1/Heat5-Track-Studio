@@ -53,6 +53,7 @@ export function h5PitBoxes(t, fx) {
   const lo = 10, hi = L - 10 - (fx.pace_stall ? 15 : 0);
   let chosen;
   if (ss.length >= n) chosen = ss.slice(-n);
+  else if (ss.length >= 20) chosen = ss;             // fewer than the base track has: the build adds none where pit road has no room
   else {
     const a = ss.length ? ss[0] : lo, b = ss.length ? ss[ss.length - 1] : hi;
     let sp = Math.max(6.5, (b - a) / Math.max(n - 1, 1)), span = sp * (n - 1);
@@ -61,8 +62,14 @@ export function h5PitBoxes(t, fx) {
     chosen = Array.from({ length: n }, (_, k) => first + k * sp);
   }
   const bf = fx.banner || [-4, 0.2, 0.32, -1, 1];
+  const own = pr.map((x) => [x.s, Math.abs(x.lat)]).sort((a, b) => a[0] - b[0]);
+  const latAt = (sv) => {                            // the row need not run parallel to the lane (the build: within 2.5 m of the median)
+    let b = null; for (const o of own) if (!b || Math.abs(o[0] - sv) < Math.abs(b[0] - sv)) b = o;
+    return b ? Math.max(carLat - 2.5, Math.min(carLat + 2.5, b[1])) : carLat;
+  };
+  const mid = carLat;
   return chosen.map((sv) => {
-    const g = at(sv), lx = g.left[0] * side, lz = g.left[1] * side;
+    const g = at(sv), lx = g.left[0] * side, lz = g.left[1] * side, carLat = own.length ? latAt(sv) : mid;
     const car = [g.p[0] + lx * carLat, g.p[1], g.p[2] + lz * carLat];
     const q = [g.p[0] + lx * (carLat + 4), g.p[1], g.p[2] + lz * (carLat + 4)];
     const sign = [q[0] + g.t[0] * bf[0] + lx * bf[1], q[1] + bf[2], q[2] + g.t[1] * bf[0] + lz * bf[1]];

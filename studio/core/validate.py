@@ -286,6 +286,23 @@ def t12(c):
     return out
 
 
+@rule("T-20", "The pit lane runs on the race track, not on pit road", "bad", "pre-build")
+def t20(c):
+    """The lane lies by the racing line where the pit boxes are, and the boxes stand far from it (Montreal imported with 1.0.17 - 1.0.20)."""
+    P, _ = c.line()
+    pit = c.track.get("pit") or {}
+    lane = np.asarray(pit.get("lane") or [], float).reshape(-1, 3)
+    st = np.asarray([s["p"] for s in pit.get("stalls") or [] if s.get("p")], float).reshape(-1, 3)
+    if len(P) < 10 or len(lane) < 5 or len(st) < 2:
+        return
+    from scipy.spatial import cKDTree
+    far, k = cKDTree(lane[:, [0, 2]]).query(st[:, [0, 2]])
+    off = cKDTree(P[:, [0, 2]]).query(lane[k][:, [0, 2]])[0]
+    if np.median(far) > 13 and np.median(off) < 7:
+        return [_f(_r("T-20"), f"beside the pit boxes the lane is {np.median(off):.0f} m from the racing line and {np.median(far):.0f} m from the boxes. "
+                               "Import the track again with this version, or move the lane onto pit road in the Pit road step", where=lane[k[len(k) // 2]])]
+
+
 @rule("T-13", "Pit road too close to the racing line", "warn", "pre-build")
 def t13(c):
     """Beside the stalls the pit lane needs 6 m to the racing line somewhere, else the build stops: "never gets clear of the racing surface"."""

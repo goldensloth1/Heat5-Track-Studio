@@ -125,8 +125,14 @@ def one_visit(lane, line, stalls, step, near=3.0, tail=60.0):
     if not runs:
         return None
     if len(stalls):
-        t = cKDTree(np.asarray(stalls, float)[:, [0, 2]])
-        r = min(runs, key=lambda r: float(np.median(t.query(lane[r][:, [0, 2]])[0])))
+        # the pass the pit boxes stand beside: how far each box is from it. The lane can come by a second time on the race track itself, a
+        # few metres further from the boxes (Montreal: that one was taken in 1.0.17 - 1.0.20, as its own pit road is long at both ends)
+        st = np.asarray(stalls, float)[:, [0, 2]]
+
+        def far(r):
+            q, i = cKDTree(lane[r][:, [0, 2]]).query(st)
+            return float(np.median(q)) + (10.0 if np.median(d[r][i]) < 2 * near else 0.0)
+        r = min(runs, key=far)
     else:
         r = max(runs, key=len)
     k = int(tail / step)

@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.21
+
+Better pit roads, and AI speed for every single corner.
+
+- **New: corner by corner AI speed**, in the AI & racing line step. Click a corner to fly to it, then make the AI faster or slower there with a slider.
+- **Fixed: pit road in the wrong place** on some Assetto Corsa tracks, like Montreal. The pit boxes could run off pit road and into the first corner.
+  This started in 1.0.17. **Import the track again** to get the fix, building the old project again is not enough.
+- **Fixed: pit boxes in the grass or behind a barrier.** Many tracks have fewer than 40 pit boxes, so the studio adds more. The added ones now only go
+  where pit road is paved and clear of walls. A track with a short pit road can get fewer boxes, and then has a smaller field.
+- New check: the Pit road step tells you when the pit lane lies on the race track instead of on pit road.
+
 ## 1.0.20
 
 Fix a finished track, and water that was grass.
