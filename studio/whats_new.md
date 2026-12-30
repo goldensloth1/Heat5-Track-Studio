@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.24
+
+- **Fixed: some tracks would not build because of their pit lane.** When the pit lane left the track, looped through the paddock and hooked back on itself,
+  like at Wall Stadium, the build stopped with a pit road error. The studio now draws a clean lane through the paddock that Heat 5 can follow, with the
+  stalls on pavement. Small paddocks hold fewer stalls, so races there can have fewer cars.
+- **Fixed: a note in the track checks covered the "Go to the line" button.**
+
 ## 1.0.23
 
 - **New: pit road warnings on every new track.** Just before the pit entry the game now shows the PIT ROAD SPEED message, and your spotter warns you if you

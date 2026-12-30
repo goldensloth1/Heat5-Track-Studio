@@ -269,6 +269,7 @@ details.adv[open] { padding-bottom: 10px; }
 .row.cols input[type=color] { width: 32px; height: 24px; padding: 0; border: none; background: none; }
 .grid2 > *, .grid3 > * { min-width: 0; }
 .fl input[type=time], .fl input[type=date] { width: 100%; min-width: 0; box-sizing: border-box; padding-left: 4px; padding-right: 2px; }
+#step .row { height: auto; white-space: normal; }
 #step .row.cols { height: auto; flex-wrap: nowrap; gap: 4px; }
 #step .row.cols input[type=color], #step .row.tint input[type=color] { flex: 0 0 34px; width: 34px; height: 24px; padding: 0; border: 1px solid var(--line); }
 #step .row.tint { height: auto; flex-wrap: nowrap; }

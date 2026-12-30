@@ -54,6 +54,7 @@ PACE_LEAST = 2.7         # m, the same when there is no better place
 PACE_OUT = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0)      # m deeper in than the stalls the pace car may stand to be out of the way
 PACE_PASS = 3.0          # m from the pit lane's middle to the standing pace car: cars leaving their stalls drive past it there
 MIN_FIELD = 20           # the field a pit lane should have room for at the least
+PADDOCK_FIELD = 16       # and the least on pavement where a paddock's pit lane had to be brought nearer to the track
 LEAST_FIELD = 12         # with room for fewer stalls than this the pit lane must be lengthened (Jyllandsringen has 19: a race of 19)
 
 # Heat 5's centre line (MGICenterline.CreateLinePoints + physimpl's centre line loader; the 30 base tracks measured 2026-12-23,
@@ -1415,9 +1416,17 @@ def _build_lanes(pr, did, out_dir, log=print):
         try:
             return _build(pr, did, out_dir, log, 0, step=2 * STEP)
         except DataError:
-            raise e from None
+            pass
+        for within in PIT_WITHIN:
+            log(f"  still: once more with the pit lane at most {within} m from the track (Heat 5's count jitters more the further out it is)")
+            try:
+                return _build(pr, did, out_dir, log, 0, pit_within=within)
+            except DataError:
+                continue
+        raise e from None
 
 
+PIT_WITHIN = (110, 95, 80, 65, 50)   # m from the track a paddock's pit lane is brought to, one after the other, when Heat 5 finds it running backwards
 PIT_APART = 4.2            # m from the middle of the pit lane to the track's edge where nothing stands between the two
 
 
@@ -1445,7 +1454,7 @@ def before_pit_road(R, Lv, lefts, rights, lane, at, reach=40, least=3.0, ramp=0.
     return out[0], out[1], int(m.sum())
 
 
-def _build(pr, did, out_dir, log, gentle, hairpins=True, step=STEP, pit_apart=False):
+def _build(pr, did, out_dir, log, gentle, hairpins=True, step=STEP, pit_apart=False, pit_within=None):
     d = pr.d
     fx = json.load(open(os.path.join(CAT.donor_dir(did), "facts.json")))
     meta = json.load(open(os.path.join(out_dir, "collision.json")))
@@ -1769,6 +1778,11 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True, step=STEP, pit_apart=Fa
     C = np.array(center)
     for side in (0, 1):
         C[side::2, 1] = over_gaps(C[side::2, 1], step=step)
+    # only once nothing else worked (pit_within): a lane past the S/F line looks like one that counts backwards here, and is not (Capital City)
+    C, even = even_edges(C, to_h5((d.get("pit") or {}).get("lane") or [], y_off)) if pit_within else (C, 0.0)
+    if even:
+        log(f"  track edges: evened out by up to {even:.1f} m where the pit lane lies far from them (Heat 5 numbers the lane by the nearest "
+            "piece of track, and from that far every unevenness makes the numbers jump back)")
     center = list(C)
     Mc = (C[0::2] + C[1::2]) / 2
     wd = lefts + rights
@@ -1913,6 +1927,14 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True, step=STEP, pit_apart=Fa
     if off:
         log(f"  pit lane: smoothed by up to {off:.1f} m where it looped back along the track (the game stops at the loading screen when the "
             "lane's lap count runs backwards)")
+    if pit_within and len(pit.get("stalls") or []) > 1:
+        at_, V_ = [near(PL, to_h5(s_["p"], y_off)) for s_ in pit["stalls"]], left_of(tangents(PL, closed=False))
+        lat_ = np.median([float(np.dot(to_h5(s_["p"], y_off) - PL[k], V_[k])) for s_, k in zip(pit["stalls"], at_)])
+        PL, cut, new_ = bridge_loop(PL, Mc, at_, 1.0 if lat_ > 0 else -1.0,
+                                    lambda x, z, y: hgt(g_all, np.array([x, y, z]), y), open_between, within=pit_within)
+        if cut:
+            log(f"  pit lane: {cut:.0f} m where it hooks back or lies more than {pit_within} m from the track replaced by a curve of {new_:.0f} m over the open ground there "
+                "(the game stops at the loading screen when the lane's lap count runs backwards)")
     s_pl = np.r_[0, np.cumsum(np.linalg.norm(np.diff(PL, axis=0), axis=1))]
     for k in range(len(PL)):
         h = hgt(g_all, PL[k], PL[k][1] + 1.5)
@@ -2093,7 +2115,8 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True, step=STEP, pit_apart=Fa
         if road_[a_:b_ + 1].mean() >= 0.6:                       # else the track's own stand on grass or dirt too
             i_, j_ = PITROOM.stretch(ok_, cut_, a_, b_)
             z_lo, z_hi = max(lo_lim, float(s_pl[i_]) + STALL.BACK), min(hi_lim, float(s_pl[j_]) + STALL.BACK)
-            if (z_hi - z_lo) / min_gap + 1 >= min(MIN_FIELD, n_st):
+            # a paddock's pit road brought nearer to the track: the field a little smaller, but none in the grass by the way out of the track
+            if (z_hi - z_lo) / min_gap + 1 >= min(PADDOCK_FIELD if pit_within else MIN_FIELD, n_st):
                 paved_ = road_
                 lo_lim, hi_lim = z_lo, z_hi
                 lo_all, hi_all = max(lo_all, z_lo), min(hi_all, z_hi)
@@ -3461,6 +3484,110 @@ def steady_lane(PL, Mc, reach=70, most=7.0):
     if best is None or best[2]:
         return PL, 0.0, drops
     return resample(best[0], 1.0, closed=False)[0], best[1], []
+
+
+def even_edges(C, lane, far=50.0, sig=2.0, most=0.6):
+    """The zig-zag pairs C with both edges evened out where they face a pit lane that lies more than `far` m away and that Heat 5 would
+    find running backwards: its count goes along the piece of track at the nearest node, so 110 m out one uneven step of the edges is
+    several nodes (Wall Stadium: 1 - 13 deg a step in an even turn). -> (C, m the edges moved at most)"""
+    from scipy.ndimage import gaussian_filter1d
+    from scipy.spatial import cKDTree
+    n, lane = len(C) // 2, np.asarray(lane, np.float64).reshape(-1, 3)
+    if len(lane) < 5 or n < 30:
+        return C, 0.0
+    L = resample(lane, 1.0, closed=False)[0]
+    D, j = cKDTree(((C[0::2] + C[1::2]) / 2)[:, [0, 2]]).query(L[:, [0, 2]])
+    if D.max() < far or not game_drops(C, np.repeat(L[::2], 2, 0)):
+        return C, 0.0
+    away = np.abs((np.arange(n)[:, None] - np.unique(j[D > far])[None] + n // 2) % n - n // 2).min(1)
+    w, C, moved = np.clip(1.5 - away / 8.0, 0, 1)[:, None], C.copy(), 0.0
+    for k in (0, 1):
+        E = C[k::2][:, [0, 2]]
+        S = gaussian_filter1d(E, sig, axis=0, mode="wrap")
+        v = (2 * S - gaussian_filter1d(S, sig, axis=0, mode="wrap") - E) * w          # the shape kept, only the unevenness taken out
+        v *= np.minimum(1.0, most / np.maximum(np.linalg.norm(v, axis=1), 1e-9))[:, None]
+        C[k::2, 0] += v[:, 0]
+        C[k::2, 2] += v[:, 1]
+        moved = max(moved, float(np.linalg.norm(v, axis=1).max()))
+    return C, moved
+
+
+def bridge_loop(PL, Mc, stalls, side, height, open_between, reach=140, tight=11.0, room=2.0, most_back=(0.5, 1.0, 2.0), within=None):
+    """The 1 m pit lane with the piece where it hooks back along the lap (game_drops) replaced by the smallest curve that does not: a
+    paddock outside a short track whose way out turns back on itself (Wall Stadium), too far for steady_lane to smooth. Only over level
+    ground, with no wall within `room` m, no bend tighter than `tight` m and no nearer to the track than the lane is at the curve's ends;
+    a curve that leaves out stalls (lane points, on the side `side`: 1 left, -1 right) counts as longer. It may go back `most_back` centre nodes (the first that works), well
+    inside Heat 5's 5: its numbers jitter by the distance over the bend's radius (3 nodes, 115 m out from Wall's 40 m turn), and the lane is
+    still moved off walls and away from its stalls after this. within = m from the track the lane may be at most. -> (lane, metres replaced, metres of the new curve) or (PL, 0, 0)"""
+    from scipy.spatial import cKDTree
+    pairs = lambda Q: np.repeat(Q[::2], 2, 0)
+    center, tree = np.repeat(np.asarray(Mc, np.float64), 2, 0), cKDTree(np.asarray(Mc)[:, [0, 2]])
+    drops, n = game_drops(center, pairs(PL)), len(PL)
+    if within:                                      # the whole lane at most so far from the track
+        drops = drops + [(int(x),) for x in np.where(tree.query(PL[:, [0, 2]])[0] > within)[0]]
+        drops, reach = sorted(drops, key=lambda x: x[0]), 60
+    if not drops or n < 60:
+        return PL, 0, 0
+    T, at = tangents(PL, closed=False), np.array(sorted(stalls), int)
+    first, last = int(drops[0][0]), int(drops[-1][0])
+    t = np.linspace(0, 1, 60)[:, None]
+    m = len(Mc)
+
+    def back(Q):                                    # centre nodes the lane goes back at most
+        j = np.unwrap(tree.query(Q[:, [0, 2]])[1] * (2 * np.pi / m)) * (m / (2 * np.pi))
+        return float((np.maximum.accumulate(j) - j).max())
+    ways, fits = [], []
+    step = max(4, int(np.ceil((last - first + reach) / 90)))          # a long lane in bigger steps: every pair of ends is tried
+    for a in range(max(10, first - reach), min(last, n - 12), step):
+        for b in range(max(a + 12, first), min(last + reach, n - 10), step):
+            ways.append((b - a + 8 * int(((at > a) & (at < b)).sum()), a, b))
+    for _, a, b in sorted(ways):
+        A, B = PL[a], PL[b]
+        gap = float(np.linalg.norm((B - A)[[0, 2]]))
+        if gap < 10 or gap > b - a:
+            continue
+        for pull in (1.0, 0.6, 1.5) + ((2.2, 3.0, 4.0) if within else ()):
+            Q = (A * (2 * t**3 - 3 * t**2 + 1) + T[a] * gap * pull * (t**3 - 2 * t**2 + t)
+                 + B * (3 * t**2 - 2 * t**3) + T[b] * gap * pull * (t**3 - t**2))
+            k = np.abs(np.nan_to_num(np.gradient(np.unwrap(np.arctan2(*np.gradient(Q[:, [0, 2]], axis=0).T)))
+                                     / np.maximum(np.hypot(*np.gradient(Q[:, [0, 2]], axis=0).T), 1e-6)))
+            if k.max() > 1.0 / tight:
+                continue
+            off, _ = tree.query(Q[:, [0, 2]])
+            if off.min() < min(off[0], off[-1]) - 1.0:
+                continue
+            if within and max(off.max(), tree.query(np.vstack([PL[:a], PL[b + 1:]])[:, [0, 2]])[0].max()) > within:
+                continue
+            N = resample(np.vstack([PL[:a], Q, PL[b + 1:]]), 1.0, closed=False)[0]
+            b_ = back(N)
+            if b_ <= most_back[-1]:
+                fits.append((b_, Q, a, b, len(N)))
+    if within:                                              # the longest pit road there is room for: the stalls stand along it
+        fits.sort(key=lambda f: -f[4])
+    for hand, lim in ((h, x) for h in (3, 3.5, 4, 5) for x in most_back):          # some of Heat 5's 5 kept in hand if it can be
+        for b_, Q, a, b, _ in fits:
+            if b_ > lim:
+                continue
+            A, B = PL[a], PL[b]
+            N = resample(np.vstack([PL[:a], Q, PL[b + 1:]]), 1.0, closed=False)[0]
+            # pit road is wider on the side of the stalls, and Heat 5 counts along its middle: that line has to hold as well
+            aside = left_of(tangents(N, closed=False)) * np.interp(np.arange(len(N)), (15, 45, len(N) - 46, len(N) - 16), (0, 1, 1, 0))[:, None]
+            if any(game_drops(center, pairs(N + aside * o), limit=hand) for o in (0.0, 1.7 * side, 3.4 * side)):
+                continue
+            new, y, ok = resample(Q, 1.0, closed=False)[0], A[1], True
+            for q in new:
+                h = height(q[0], q[2], y + 1.0)
+                if h is None or abs(h - y) > 0.3:
+                    ok = False
+                    break
+                q[1] = y = h
+            if not ok or abs(y - B[1]) > 0.5:
+                continue
+            S = left_of(tangents(new, closed=False))
+            if all(open_between(new[:-1] + S[:-1] * o, new[1:] + S[1:] * o).all() for o in (-room, 0.0, room)) \
+                    and open_between(new - S * room, new + S * room).all():
+                return resample(np.vstack([PL[:a], new, PL[b + 1:]]), 1.0, closed=False)[0], b - a, len(new)
+    return PL, 0, 0
 
 
 JOIN_OFF, JOIN_IN, JOIN_SLOPE = 1.0, 2.0, 12.0   # m outside the track an exit may end; m inside its edge it is led to; m along for one across
