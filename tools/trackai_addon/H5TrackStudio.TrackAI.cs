@@ -18,6 +18,7 @@
 // 2.6.0 (2026-12-24): "night_lights = 1" (a night race): TimeOfDayToggle.do_awake prefix. The scene's night objects are replaced by
 // five directional lights like those of Heat 5's own night tracks (which light layer 27), and materials named "...~lamp" glow at night.
 // 2.8.0 (2026-12-25): "two_level = x z r; ...": both roads work where a lap crosses over itself (figure eights, bridges).
+// 2.14.0 (2026-12-30): "menu_fit = 1": a long track name is made smaller in the list of the track select screen, so it stays on its button.
 // 2.13.0 (2026-12-26): "pit_box_off = x z; ...": pit boxes that would stand on a car, on the road or in a building are not drawn.
 // 2.12.0 (2026-12-26): "pit_mirror = 1 / 0": the stalls are on the right / left of pit road and the base track's on the other side: the
 // player's pit crew works from there (the game's own mirrorPitBoxes switch, which came with the base).
@@ -53,8 +54,8 @@ using UnityEngine;
 using Physics = D2DConvertedDataWarehouse.Physics;
 
 // H5 Core: when two mods bring different copies of a loader dll, the newest version wins (raise it with every change)
-[assembly: AssemblyVersion("2.13.0.0")]
-[assembly: AssemblyFileVersion("2.13.0.0")]
+[assembly: AssemblyVersion("2.14.0.0")]
+[assembly: AssemblyFileVersion("2.14.0.0")]
 
 namespace H5TrackStudio.TrackAI
 {
@@ -89,9 +90,9 @@ namespace H5TrackStudio.TrackAI
                 if (game == null)
                     game = Path.GetDirectoryName(Path.GetDirectoryName(dir));
                 s_tracks = Path.Combine(game, Path.Combine("NASCARHeat5_Data", Path.Combine("StreamingAssets", Path.Combine("PC", Path.Combine("AssetBundles", "Tracks")))));
-                Log("H5 Track Studio AI 2.13.0 starting, tracks folder " + s_tracks);
-                bool ai_ = Any("ai."), laps_ = Any("laps.scale") || Any("laptime."), field_ = Any("field_max"), gear_ = Any("setup.gear_scale"), night_ = Any("night_lights"), dirt_ = Any("dirt_track"), pitm_ = Any("pit_mirror"), boxo_ = Any("pit_box_off"), two_ = Any("two_level") || Any("ground_top"), line_ = Any("line_search");
-                if (!ai_ && !laps_ && !field_ && !gear_ && !night_ && !dirt_ && !two_ && !line_ && !pitm_ && !boxo_)
+                Log("H5 Track Studio AI 2.14.0 starting, tracks folder " + s_tracks);
+                bool ai_ = Any("ai."), laps_ = Any("laps.scale") || Any("laptime."), field_ = Any("field_max"), gear_ = Any("setup.gear_scale"), night_ = Any("night_lights"), dirt_ = Any("dirt_track"), pitm_ = Any("pit_mirror"), boxo_ = Any("pit_box_off"), two_ = Any("two_level") || Any("ground_top"), line_ = Any("line_search"), menu_ = Any("menu_fit");
+                if (!ai_ && !laps_ && !field_ && !gear_ && !night_ && !dirt_ && !two_ && !line_ && !pitm_ && !boxo_ && !menu_)
                 {
                     Log("no installed track needs this plugin - nothing hooked");
                     return;
@@ -109,6 +110,8 @@ namespace H5TrackStudio.TrackAI
                     Alone("pit crew side", delegate { PitSide.HookPitSide(h); });
                 if (boxo_)
                     Alone("pit boxes", delegate { PitBoxOff.HookBoxes(h); });
+                if (menu_)
+                    Alone("menu names", delegate { MenuNames.HookNames(h); });
                 if (line_)
                     Alone("line", delegate { LinePlace.HookLine(h); });
                 if (ai_ && m != null && m.ReturnType == typeof(void))
@@ -214,6 +217,84 @@ namespace H5TrackStudio.TrackAI
                 }
                 catch { }
                 return true;
+            }
+        }
+
+        internal static class MenuNames
+        {
+            // slot.txt menu_fit = 1 (any installed track): the button of the picked track grows by 40 units both ways and its text by as much as its
+            // height, 42 %, so a name of over 320 units hung out of it. Names that fit keep their size, Heat 5's own too
+            static readonly Dictionary<int, float> s_size = new Dictionary<int, float>();
+            static FieldInfo s_title, s_anim;
+            static bool s_told;
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            internal static void HookNames(Harmony h)
+            {
+                Type t = Type.GetType("MGI.UI.Elements.MachElements.TrackSelectionMenuButton_N19, Assembly-CSharp");
+                MethodInfo m = null;
+                const BindingFlags f = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+                if (t != null)
+                    foreach (MethodInfo mi in t.GetMethods(f))
+                        if (mi.Name.EndsWith(".SetData") && mi.ReturnType == typeof(void))
+                            m = mi;
+                s_title = t == null ? null : t.GetField("m_title", f);
+                s_anim = t == null ? null : t.GetField("m_overlaping_button_anim_sys", f);
+                if (m == null || s_title == null || s_anim == null)
+                {
+                    Log("track list button not found - long names stay as they are");
+                    return;
+                }
+                h.Patch(m, null, new HarmonyMethod(typeof(MenuNames).GetMethod("AfterName", BindingFlags.Static | BindingFlags.NonPublic)));
+                Log("hooked TrackSelectionMenuButton_N19.SetData (long track names)");
+            }
+
+            // how much smaller the text has to be: its width, the button's width and height
+            internal static float Fit(float text, float w, float h)
+            {
+                if (!(text > 1f) || !(w > 60f) || !(h > 10f))
+                    return 1f;
+                float room = Mathf.Min((w + 40f - 28f) / ((h + 40f) / h), w - 28f);
+                return text <= room ? 1f : Mathf.Max(0.45f, room / text);
+            }
+
+            static void AfterName(object __instance)
+            {
+                try
+                {
+                    Component text = s_title.GetValue(__instance) as Component, box = s_anim.GetValue(__instance) as Component;
+                    if (text == null || box == null)
+                        return;
+                    Type t = text.GetType();
+                    PropertyInfo size = t.GetProperty("fontSize"), words = t.GetProperty("text");
+                    MethodInfo wide = t.GetMethod("GetPreferredValues", new Type[] { typeof(string) });
+                    RectTransform r = box.GetComponent<RectTransform>();
+                    if (size == null || words == null || wide == null || r == null)
+                        return;
+                    float own;
+                    int id = text.GetInstanceID();
+                    if (!s_size.TryGetValue(id, out own))
+                        s_size[id] = own = (float)size.GetValue(text, null);
+                    size.SetValue(text, own, null);              // the buttons are used again for other names
+                    string name = words.GetValue(text, null) as string;
+                    if (string.IsNullOrEmpty(name))
+                        return;
+                    float w = ((Vector2)wide.Invoke(text, new object[] { name })).x, k = Fit(w, r.sizeDelta.x, r.sizeDelta.y);
+                    if (k < 1f)
+                        size.SetValue(text, own * k, null);
+                    if (k < 1f && !s_told)
+                    {
+                        s_told = true;
+                        Log("track list: '" + name + "' is " + w.ToString("0", CultureInfo.InvariantCulture) + " wide on a button of " + r.sizeDelta.x.ToString("0", CultureInfo.InvariantCulture)
+                            + " x " + r.sizeDelta.y.ToString("0", CultureInfo.InvariantCulture) + ": text x" + k.ToString("0.##", CultureInfo.InvariantCulture));
+                    }
+                }
+                catch (Exception e)
+                {
+                    if (!s_told)
+                        Log("track list names: " + e.Message);
+                    s_told = true;
+                }
             }
         }
 

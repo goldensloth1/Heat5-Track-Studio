@@ -44,6 +44,10 @@ function whatsNew(r, show) {
 $('#ver').onclick = async () => {
   try { const r = await get('/api/whats_new'); whatsNew(r, r.notes.map((s) => s.version)); } catch (e) { toast(e.message, true); }
 };
+$('#mk-shortcut').onclick = async () => {
+  const b = $('#mk-shortcut'); b.disabled = true;
+  try { await post('/api/shortcut'); toast('Heat 5 Track Studio is on your desktop now'); } catch (e) { toast(e.message, true); } finally { b.disabled = false; }
+};
 async function whatsNewOnce() {              // at the first start and after an update: once, on the home page
   const r = await get('/api/whats_new');
   if (r.show.length) whatsNew({ ...r, updated: !r.new_user, welcome: r.new_user }, r.show);

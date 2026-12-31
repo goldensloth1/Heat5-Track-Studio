@@ -172,17 +172,21 @@
     <div class="small"><span style="color:#ffd84d">&#9632;</span> <b>PitEntryWarn</b> boxes show the PIT ROAD SPEED message to any car that drives through them, so they belong along the edge of the pit entry lane, never across the racing lanes. Grey dashed = switched off.</div>
 
     <h2>Crowd <span class="small" style="text-transform:none;letter-spacing:0">(people in the stands)</span></h2>
-    <div class="row"><label><input type="checkbox" id="vCrowd" checked> Show crowd</label></div>
+    <div class="row"><label><input type="checkbox" id="vCrowd" checked> Show crowd</label> <label title="Draws the track's grandstands in magenta, so you can see where to add people"><input type="checkbox" id="vStands" checked> Show grandstands</label></div>
     <div id="crowdInfo" class="small">Open a track first.</div>
     <div class="row"><button id="crowdFixB" disabled title="Turn every person to face the track and give each one a random person from the crowd picture">Fix crowd</button>
       <label class="small">Height (m) <input type="number" id="crowdH" value="1.4" min="0.8" max="2.5" step="0.05" style="width:50px;background:#2b3039;color:#d9dde3;border:1px solid #3a404b;border-radius:4px;padding:2px 4px"></label>
-      <label class="small" title="Tick this if the people show upside down in the game"><input type="checkbox" id="crowdFlip"> Flip</label></div>
+      <label class="small" title="Tick this if the people show upside down in the game"><input type="checkbox" id="crowdFlip"> Flip</label>
+      <label class="small" title="People added on a grandstand sit on its seat steps instead of on the ground"><input type="checkbox" id="crowdSeat" checked> On the seats</label></div>
     <div class="row"><button id="crowdAddB" disabled>Add / edit people…</button>
-      <label class="small">Rows <input type="number" id="crowdRows" value="3" min="1" max="8" step="1" style="width:40px;background:#2b3039;color:#d9dde3;border:1px solid #3a404b;border-radius:4px;padding:2px 4px"></label>
+      <label class="small">Rows <input type="number" id="crowdRows" value="3" min="1" max="40" step="1" style="width:40px;background:#2b3039;color:#d9dde3;border:1px solid #3a404b;border-radius:4px;padding:2px 4px"></label>
       <label class="small">Spacing (m) <input type="number" id="crowdSpace" value="0.8" min="0.4" max="4" step="0.1" style="width:46px;background:#2b3039;color:#d9dde3;border:1px solid #3a404b;border-radius:4px;padding:2px 4px"></label>
       <label class="small">Fill % <input type="number" id="crowdFill" value="75" min="5" max="100" step="5" style="width:44px;background:#2b3039;color:#d9dde3;border:1px solid #3a404b;border-radius:4px;padding:2px 4px"></label></div>
     <div class="row"><label class="small">Type <select id="crowdType" style="background:#2b3039;color:#d9dde3;border:1px solid #3a404b;border-radius:4px;padding:2px 5px;max-width:230px"></select></label></div>
     <div class="row"><label><input type="checkbox" id="crowdSingle"> One person per click (to place single people, e.g. in the infield)</label></div>
+    <div class="row"><button id="crowdFillB" disabled title="Puts people on the seat steps of every grandstand shown in magenta, facing the track. Uses Spacing and Fill %. Undo crowd change takes them off again.">Fill all grandstands</button></div>
+    <div class="row"><button id="crowdLookB" disabled title="For crowd pictures added with an older editor (they look pale in the game): makes the picture a colour picture and gives it the track's own crowd material. The file is saved and opened again.">Fix crowd colours</button></div>
+    <div class="row"><button id="crowdPicB" disabled title="Adds a crowd picture (.dds, e.g. Assetto Corsa's people_sit.dds or people_stand.dds) to the track, so people can be added with it (pick it under Type). The file is saved and opened again.">Add crowd picture (.dds)…</button></div>
     <div class="row"><button id="crowdUndoB" disabled>Undo crowd change</button><button id="crowdClearB" disabled>Remove flat people added now</button></div>
     <div class="small"><span style="color:#ffb84d">&#9632;</span> crowd facing the track <span style="color:#ff5a5a">&#9632;</span> not facing it yet (invisible in the game) <span style="color:#4de1ff">&#9632;</span> crowd people added now <span style="color:#c77dff">&#9632;</span> 3D people. Click <b>Add / edit people</b>, pick a <b>Type</b> (flat crowd for the stands, 3D people for close to the cars), then click along where the front row should stand and double-click or <kbd>Enter</kbd> (one click + <kbd>Enter</kbd> = one person; <kbd>Backspace</kbd> takes the last point back). With <b>One person per click</b> ticked, every click puts one person there. Everyone faces the track. While adding/editing, point at any person: drag to move, <kbd>Q</kbd>/<kbd>E</kbd> turn 15° (<kbd>Shift</kbd> = 90°), <kbd>Delete</kbd> removes. <kbd>Esc</kbd> stops. Then save the track file.</div>
 
@@ -219,7 +223,7 @@
     <div class="row"><button id="bwUndoB" disabled>Remove last wall</button><button id="bwClearB" disabled>Clear all</button></div>
     <div class="row"><button id="bwSaveB" disabled>Save walls.txt…</button><label class="btn" for="bwIn" id="bwInL">Load walls.txt</label><input id="bwIn" type="file" accept=".txt" style="display:none"></div>
     <div id="bwInfo" class="small">No blocking walls.</div>
-    <div class="small">Save walls.txt into the track's <b>&lt;track&gt;_ui</b> folder (next to slot.txt), and put <b>H5Walls.dll</b> in the mod's <b>H5TrackLoader\plugins\H5Walls</b>. Every wall must start and end at one of the track's walls (green ends below); a red end means the plugin would skip the whole file.</div>
+    <div class="small">Save walls.txt into the track's <b>&lt;track&gt;_ui</b> folder (next to slot.txt; the save window opens there for the track that is open, after the first save), and put <b>H5Walls.dll</b> in the mod's <b>H5TrackLoader\plugins\H5Walls</b>. Every wall must start and end at one of the track's walls (green ends below); a red end means the plugin would skip the whole file.</div>
 
     <h2>Save</h2>
     <div class="row"><button id="saveB" class="primary" disabled>Save track file…</button></div>
@@ -690,7 +694,7 @@ async function loadTrack(src, log = () => { }) {
     log('painted markings: ' + decals.length + ' pieces');
   } catch (e) { log('painted markings skipped: ' + e.message); }
   let tv = null; try { tv = await loadTV(scene, log); } catch (e) { log('TV cameras skipped: ' + e.message); }
-  let triggers = []; try { triggers = await loadTriggers(scene); log('trigger boxes: ' + triggers.map(t => t.name + (t.bval.m_Enabled ? '' : ' (off)')).join(', ')); } catch (e) { log('trigger boxes skipped: ' + e.message); }
+  let triggers = []; try { triggers = await loadTriggers(scene); log('trigger boxes: ' + triggers.map(t => t.name + (t.bval.m_Enabled && t.active ? '' : ' (off)')).join(', ')); } catch (e) { log('trigger boxes skipped: ' + e.message); }
   let crowd = null; try { crowd = await loadCrowd(scene, byName, resNode, B, log); } catch (e) { log('crowd skipped: ' + e.message); }
   try { if (!crowd) crowd = { meshes: [] }; crowd.hosts = await load3DPeople(scene, byName, B, log); } catch (e) { log('3D people skipped: ' + e.message); }
   return { B, scene, lines, colliders, decals, markers, banners, stallLine: SLn, tv, triggers, crowd };
@@ -944,6 +948,7 @@ async function loadCrowd(scene, byName, resNode, B, log) {
         if ((!raw || !raw.length) && t.m_StreamData && t.m_StreamData.path) { const rn = resNode(t.m_StreamData.path); if (rn) raw = await B.readU(rn.off + t.m_StreamData.offset, t.m_StreamData.size); }
         const Mk = raw && raw.length ? crowdTexMask(t, raw) : null; if (Mk) grid = crowdGrid(Mk, tw, th);
       } catch (e) { log('crowd picture not read: ' + e.message); }
+      { const g = /_(\d+)x(\d+)$/.exec(tex.name); if (g) grid = { cols: +g[1], rows: +g[2] }; }
       if (!grid) { grid = { rows: 16, cols: 44 }; log('crowd picture grid not found, using 44 x 16'); }
       texs.set(tkey, { name: tex.name, w: tw, h: th, ...grid });
     }
@@ -2693,6 +2698,7 @@ function draw() {
   });
   drawCams(d);
   drawTriggers(d);
+  drawStands(d);
   drawCrowd(d);
   if (typeof nlDraw === 'function') nlDraw(d);
   if (typeof ltDraw === 'function') ltDraw(d);
@@ -4133,7 +4139,18 @@ $('bwSaveB').onclick = async () => {
   if (bad && !confirm(bad + ' wall(s) have an end that is not on one of the track\'s walls (red dot). The plugin skips the whole file then. Save anyway?')) return;
   const blob = new Blob([bwText()], { type: 'text/plain' });
   try {
-    if (window.showSaveFilePicker) { const h = await showSaveFilePicker({ suggestedName: 'walls.txt', types: [{ description: 'walls.txt', accept: { 'text/plain': ['.txt'] } }] }); const w = await h.createWritable(); await w.write(blob); await w.close(); log('Saved walls.txt (' + BW.walls.length + ' walls).'); return; }
+    if (window.showSaveFilePicker) {
+      // start where this track's walls.txt was saved last time; the first time, next to the open .sab (its Tracks folder, where its _ui folder is)
+      const trk = (FILE && FILE.name || '').toLowerCase(), key = 'walls:' + trk;
+      const start = await hget(key) || await hget('open');
+      const sopts = { id: 'nh5-walls', suggestedName: 'walls.txt', types: [{ description: 'walls.txt', accept: { 'text/plain': ['.txt'] } }] };
+      let h;
+      try { h = await showSaveFilePicker(start ? { ...sopts, startIn: start } : sopts); }
+      catch (e) { if (e.name === 'AbortError') return; h = await showSaveFilePicker(sopts); }
+      const w = await h.createWritable(); await w.write(blob); await w.close();
+      if (trk) await hset(key, h);
+      log('Saved walls.txt (' + BW.walls.length + ' walls) for ' + (FILE && FILE.name || 'this track') + ' - it goes in ' + trk.replace(/\.sab$/, '') + '_ui.'); return;
+    }
   } catch (e) { if (e.name === 'AbortError') return; }
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'walls.txt'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 };
@@ -4602,7 +4619,9 @@ function rotateTrig(t, deg) {
 function trigAxes(t) { const s = t.bval.m_Size; if (!t._la) t._la = s.z >= s.x ? 'z' : 'x'; return [t._la, t._la === 'z' ? 'x' : 'z']; }   // [length axis, width axis], fixed once picked
 function lengthTrig(t, dm) { pushUndo(); const s = t.bval.m_Size, [L] = trigAxes(t); s[L] = Math.max(1, s[L] + dm); draw(); trigPanel(); }
 function widthTrig(t, dm) { pushUndo(); const s = t.bval.m_Size, [, W] = trigAxes(t); s[W] = Math.max(0.5, Math.round((s[W] + dm) * 2) / 2); draw(); trigPanel(); }
-function toggleTrig(t) { pushUndo(); t.bval.m_Enabled = t.bval.m_Enabled ? 0 : 1; if (t.bval.m_Enabled) t.active = true; draw(); trigPanel(); log(t.name + (t.bval.m_Enabled ? ' turned on' : ' turned off')); }
+// a box is on only when its collider AND its object are on (2026-12-29: Rockingham's warning boxes had the collider on, the object off)
+function trigOn(t) { return !!t.bval.m_Enabled && !!t.active; }
+function toggleTrig(t) { pushUndo(); if (trigOn(t)) t.bval.m_Enabled = 0; else { t.bval.m_Enabled = 1; t.active = true; } draw(); trigPanel(); log(t.name + (trigOn(t) ? ' turned on' : ' turned off')); }
 function trigStatus() {
   const t = trigHover; if (!t || !$('trigEdit').checked) return '';
   const k = trigKind(t);
@@ -4616,8 +4635,8 @@ function trigPanel() {
   const t = trigSel;
   if (t && $('trigEdit').checked) {
     const s = t.bval.m_Size, [LA, WA] = trigAxes(t); const len = s[LA], wid = s[WA];
-    h += `<div style="margin-top:4px"><b>${t.name}</b> - ${len.toFixed(1)} m long, ${wid.toFixed(1)} m wide, ${t.bval.m_Enabled ? 'on' : 'off'}${t.active ? '' : ' (object inactive)'}</div>
-      <div class="row"><button id="trigToggleB">${t.bval.m_Enabled ? 'Turn off' : 'Turn on'}</button>
+    h += `<div style="margin-top:4px"><b>${t.name}</b> - ${len.toFixed(1)} m long, ${wid.toFixed(1)} m wide, ${trigOn(t) ? 'on' : 'off'}${t.bval.m_Enabled && !t.active ? ' (its object is switched off)' : ''}</div>
+      <div class="row"><button id="trigToggleB">${trigOn(t) ? 'Turn off' : 'Turn on'}</button>
       <label class="small">Length (m) <input type="number" id="trigLen" class="cnum" step="1" min="1" value="${len.toFixed(1)}"></label>
       <label class="small">Width (m) <input type="number" id="trigWid" class="cnum" step="0.5" min="0.5" value="${wid.toFixed(1)}"></label></div>`;
   }
@@ -4646,7 +4665,22 @@ function crowdFacing(x, z, TP) {
   for (const p of TP) { const d = (p[0] - x) ** 2 + (p[2] - z) ** 2; if (d < best) { best = d; bx = p[0]; by = p[1]; bz = p[2]; } }
   const l = Math.hypot(bx - x, bz - z) || 1; return { fx: (bx - x) / l, fz: (bz - z) / l, ty: by, dist: Math.sqrt(best) };
 }
-function crowdGround(x, z, yref) { let y = surfGrid ? heightAt(x, z, yref) : null; if (y === null && typeof groundY === 'function') y = groundY(x, z, yref); return y === null ? yref : y; }
+function crowdGround(x, z, yref) { let y = surfGrid ? heightAt(x, z, yref) : null; if (y === null && typeof groundY === 'function') y = groundY(x, z, yref); y = y === null ? yref : y; const ys = standSeatY(x, z, y); return ys === null ? y : ys; }
+// on a grandstand: the lowest upward-facing surface above the ground there (the seat step, not the roof)
+function standSeatY(x, z, yg) {
+  const St = T && T._stands; if (!St || !St.grid || ($('crowdSeat') && !$('crowdSeat').checked)) return null;
+  const l = St.grid.get(Math.floor(x / St.CELL) * 100003 + Math.floor(z / St.CELL)); if (!l) return null;
+  const A = St.tris; let best = null;
+  for (const k of l) {
+    const o = k * 9, ax = A[o], az = A[o + 2], bx = A[o + 3], bz = A[o + 5], cx = A[o + 6], cz = A[o + 8];
+    const d = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz); if (Math.abs(d) < 1e-9) continue;
+    const w1 = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / d, w2 = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / d, w3 = 1 - w1 - w2;
+    if (w1 < -1e-4 || w2 < -1e-4 || w3 < -1e-4) continue;
+    const y = w1 * A[o + 1] + w2 * A[o + 4] + w3 * A[o + 7];
+    if (y > yg + 0.25 && y < yg + 40 && (best === null || y < best)) best = y; // not on top of anything far above (towers, signs)
+  }
+  return best;
+}
 function crowdHeight() { return Math.max(0.8, Math.min(2.5, +$('crowdH').value || 1.4)); }
 // flat people: {x,y,z (feet), fx,fz (facing), h, w?, col,row | uv (kept from the file), added?}
 function crowdQuads(c, people) {
@@ -4710,24 +4744,25 @@ function crowdFix() {
   log('Crowd: ' + n + ' people now face the track and show from the front.'); crowdTouched();
 }
 function crowdType() { return $('crowdType') ? $('crowdType').value : 'flat'; }
-function crowdFlatHost() { return T.crowd.meshes.slice().sort((a, b) => (a.people ? a.people.length : a.data0.n / 4) - (b.people ? b.people.length : b.data0.n / 4))[0]; }
+function crowdIsFlat() { return crowdType().startsWith('flat'); }
+function crowdFlatHost() { const t = crowdType(), nm = t.startsWith('flat:') ? t.slice(5) : null; const ms = T.crowd.meshes.filter(c => !nm || c.tex.name === nm); return (ms.length ? ms : T.crowd.meshes).slice().sort((a, b) => (a.people ? a.people.length : a.data0.n / 4) - (b.people ? b.people.length : b.data0.n / 4))[0]; }
 function crowdHost3D(rnd) { const hs = T.crowd.hosts || []; const t = crowdType(); if (t === '3d:random') return hs[Math.floor(rnd() * hs.length)]; return hs.find(h => '3d:' + h.name === t); }
 // one person (flat or 3D, depending on Type) standing at x,z facing the track
 function crowdMake(x, z, rnd, TP, jitter) {
   const f = crowdFacing(x, z, TP), y = crowdGround(x, z, f.ty), yaw = jitter ? (rnd() - 0.5) * 0.7 : 0, c = Math.cos(yaw), s = Math.sin(yaw);
   const fx = f.fx * c - f.fz * s, fz = f.fx * s + f.fz * c;
-  if (crowdType() === 'flat') { const host = crowdFlatHost(); if (!host) return null; return { flat: host, p: { x, y, z, fx, fz, h: crowdHeight() * (jitter ? 0.92 + 0.12 * rnd() : 1), col: Math.floor(rnd() * host.tex.cols), row: crowdRow(host.tex, rnd), added: true } }; }
+  if (crowdIsFlat()) { const host = crowdFlatHost(); if (!host) return null; return { flat: host, p: { x, y, z, fx, fz, h: crowdHeight() * (jitter ? 0.92 + 0.12 * rnd() : 1), col: Math.floor(rnd() * host.tex.cols), row: crowdRow(host.tex, rnd), added: true } }; }
   const h = crowdHost3D(rnd); if (!h) return null; return { host: h, q: { x, y, z, yaw: Math.atan2(fx, fz) } };
 }
 function crowdPlace(list) {
   crowdPush(); let n = 0;
   for (const it of list) { if (!it) continue; if (it.flat) crowdPeople(it.flat).push(it.p); else { it.host.inst.push(it.q); it.host.dirty = true; } n++; }
-  log('Crowd: added ' + n + (crowdType() === 'flat' ? '' : ' 3D') + (n === 1 ? ' person.' : ' people.')); crowdTouched();
+  log('Crowd: added ' + n + (crowdIsFlat() ? '' : ' 3D') + (n === 1 ? ' person.' : ' people.')); crowdTouched();
 }
 function crowdAddOne(x, z) { const it = crowdMake(x, z, crowdRand(Date.now() & 0xffffffff), crowdTrackPts(), false); if (!it) { alert('No crowd of that type in this track.'); return; } crowdPlace([it]); }
 function crowdAddAlong(path) {
-  const TP = crowdTrackPts(); const rnd = crowdRand(Date.now() & 0xffffffff); const is3D = crowdType() !== 'flat';
-  const rows = Math.max(1, Math.min(8, Math.round(+$('crowdRows').value || 3))), sp = Math.max(is3D ? 0.9 : 0.4, +$('crowdSpace').value || 0.8), fill = Math.max(5, Math.min(100, +$('crowdFill').value || 75)) / 100;
+  const TP = crowdTrackPts(); const rnd = crowdRand(Date.now() & 0xffffffff); const is3D = !crowdIsFlat();
+  const rows = Math.max(1, Math.min(40, Math.round(+$('crowdRows').value || 3))), sp = Math.max(is3D ? 0.9 : 0.4, +$('crowdSpace').value || 0.8), fill = Math.max(5, Math.min(100, +$('crowdFill').value || 75)) / 100;
   const list = [];
   for (let s = 0; s + 1 < path.length; s++) {
     const [ax, az] = path[s], [bx, bz] = path[s + 1]; const L = Math.hypot(bx - ax, bz - az); if (L < 0.1) continue;
@@ -4737,7 +4772,7 @@ function crowdAddAlong(path) {
       for (let r = 0; r < rows; r++) {
         if (rnd() > fill) continue;
         const back = r * sp * 1.25 + (rnd() - 0.5) * 0.2, x = x0 - f.fx * back, z = z0 - f.fz * back;
-        if (typeof nearWall === 'function' && mask && nearWall(x, z, 0.35)) continue;
+        if (typeof nearWall === 'function' && mask && nearWall(x, z, 0.35) && standSeatY(x, z, -1e9) === null) continue;
         list.push(crowdMake(x, z, rnd, TP, true));
       }
     }
@@ -4745,6 +4780,36 @@ function crowdAddAlong(path) {
   if (!list.length) { log('Crowd: no room for people along that path.'); return; }
   if (is3D && list.length > 300 && !confirm(list.length + ' 3D people is a lot for the game to draw. Add them anyway?')) return;
   crowdPlace(list);
+}
+// ---------- fill every grandstand at once: people on the seat steps (a step = the surface rises going away from the track) ----------
+function crowdFillStands() {
+  if (!T || !T.crowd) return;
+  const St = T._stands; if (!St || !St.grid) { alert(St && St.busy ? 'The grandstands are still being read, try again in a moment.' : 'No grandstands found in this track (tick Show grandstands).'); return; }
+  if (!crowdIsFlat() || !crowdFlatHost()) { alert('Pick Type: Flat crowd first (add a crowd picture if the track has none).'); return; }
+  const seatWas = $('crowdSeat').checked; $('crowdSeat').checked = true;
+  try {
+    const TP = crowdTrackPts(), rnd = crowdRand(Date.now() & 0xffffffff);
+    const sp = Math.max(0.4, +$('crowdSpace').value || 0.8), fill = Math.max(5, Math.min(100, +$('crowdFill').value || 75)) / 100;
+    const list = [], done = new Set(); let tried = 0;
+    for (const key of St.grid.keys()) {
+      const gx = Math.round(key / 100003), gz = key - gx * 100003; // cell of 4 m
+      for (let ax = 0; ax < St.CELL; ax += sp) for (let az = 0; az < St.CELL; az += sp * 1.25) {
+        const x = gx * St.CELL + ax + (rnd() - 0.5) * sp * 0.4, z = gz * St.CELL + az + (rnd() - 0.5) * sp * 0.3;
+        const k = Math.round(x / sp) + ':' + Math.round(z / (sp * 1.25)); if (done.has(k)) continue; done.add(k); tried++;
+        const f = crowdFacing(x, z, TP); let yg = surfGrid ? heightAt(x, z, f.ty) : null; if (yg === null) yg = f.ty;
+        const y = standSeatY(x, z, yg); if (y === null) continue;
+        // a seat step: going 1 m away from the track the surface is 0.1 - 1.5 m higher, or coming 1 m towards it, that much lower
+        const yb = standSeatY(x - f.fx, z - f.fz, yg), yf = standSeatY(x + f.fx, z + f.fz, yg);
+        const stepB = yb !== null && yb - y > 0.1 && yb - y < 1.5, stepF = yf !== null && y - yf > 0.1 && y - yf < 1.5;
+        if (!stepB && !stepF) continue;
+        if (rnd() > fill) continue;
+        const it = crowdMake(x, z, rnd, TP, true); if (it) list.push(it);
+      }
+    }
+    if (!list.length) { alert('No seat steps found on the grandstands.'); return; }
+    if (list.length > 30000 && !confirm(list.length + ' people is a lot. Add them anyway? (lower Fill % or raise Spacing for fewer)')) return;
+    crowdPlace(list); log('Crowd: filled the grandstands with ' + list.length + ' people (Fill ' + Math.round(fill * 100) + ' %, spacing ' + sp + ' m).');
+  } finally { $('crowdSeat').checked = seatWas; }
 }
 function crowdUndoLast() {
   const s = crowdUndo.pop(); if (!s) return;
@@ -4773,20 +4838,79 @@ function crowdDelete(o) {
 function crowdPanel() {
   const el = $('crowdInfo'); if (!el) return;
   const on = !!(T && T.crowd && (T.crowd.meshes.length || (T.crowd.hosts || []).length));
-  ['crowdAddB', 'crowdClearB'].forEach(id => $(id).disabled = !on); $('crowdFixB').disabled = !(T && T.crowd && T.crowd.meshes.length);
+  ['crowdAddB', 'crowdClearB', 'crowdFillB'].forEach(id => $(id).disabled = !on); if ($('crowdPicB')) $('crowdPicB').disabled = !(T && T.crowd); if ($('crowdLookB')) $('crowdLookB').disabled = !(T && T.crowd && T.crowd.meshes.some(c => /^crowd_.*_\d+x\d+$/.test(c.tex.name))); $('crowdFixB').disabled = !(T && T.crowd && T.crowd.meshes.length);
   const sel = $('crowdType');
   if (T && T.crowd && sel && sel._T !== T) {
     const hs = T.crowd.hosts || []; sel._T = T;
-    sel.innerHTML = (T.crowd.meshes.length ? '<option value="flat">Flat crowd (for stands / far away)</option>' : '') + (hs.length ? '<option value="3d:random">3D person: random</option>' + hs.map(h => `<option value="3d:${h.name}">3D person: ${h.name}</option>`).join('') : '');
+    const pics = [...new Set(T.crowd.meshes.map(c => c.tex.name))];
+    sel.innerHTML = (pics.length === 1 ? '<option value="flat">Flat crowd (for stands / far away)</option>' : pics.map(n => `<option value="flat:${n}">Flat crowd: ${n.replace(/^crowd_/, '').replace(/_\d+x\d+$/, '')}</option>`).join('')) + (hs.length ? '<option value="3d:random">3D person: random</option>' + hs.map(h => `<option value="3d:${h.name}">3D person: ${h.name}</option>`).join('') : '');
   }
   if (!T) { el.textContent = 'Open a track first.'; return; }
-  if (!on) { el.textContent = 'No crowd found in this track (no mesh using a crowd picture, and no 3D people), so people can\'t be added here.'; return; }
+  if (!on) { el.textContent = 'No crowd found in this track (no mesh using a crowd picture, and no 3D people). Use Add crowd picture (.dds) to give it one, then people can be added.'; return; }
   const cs = T.crowd.meshes, hs = T.crowd.hosts || [];
   const flat = cs.reduce((a, c) => a + (c.people ? c.people.length : c.data0.n / 4), 0), added = cs.reduce((a, c) => a + (c.people ? c.people.filter(p => p.added).length : 0), 0), n3 = hs.reduce((a, h) => a + h.inst.length, 0);
   const raw = cs.some(c => c.raw && !c.people);
   el.innerHTML = `${flat} flat crowd people${added ? ` (${added} added now)` : ''}, ${n3} 3D people${hs.length ? ` (${hs.length} kinds)` : ''}. ` + (raw ? '<b style="color:#ffb84d">The crowd doesn\'t face the track yet, so it doesn\'t show in the game: click Fix crowd.</b>' : '');
   $('crowdAddB').textContent = crowdMode ? 'Done' : 'Add / edit people…'; $('crowdAddB').classList.toggle('primary', crowdMode);
   $('crowdUndoB').disabled = !crowdUndo.length;
+}
+// ---------- grandstands on the map (objects named like a grandstand / stand / tribune / bleachers), read once per track ----------
+const STAND_RX = /grand|stand(?!ard)|tribun|bleach|seating/i, STAND_SKIP = /flagstand|lamp|light|sign|crowd/i;
+async function loadStands() {
+  if (!T || T._stands) return; T._stands = { P: new Float32Array(0), busy: true };
+  try {
+    const S = T.scene, B = T.B; const byName = new Map();
+    for (const nd of B.nodes) if (!/\.res[Ss]$|\.resource$/.test(nd.path)) byName.set(nd.path.toLowerCase(), nd);
+    const opened = new Map(); const fileOf = async (fid) => { if (fid === 0) return S; const nm = (S.externals[fid - 1] || '').split('/').pop().toLowerCase(); const nd = byName.get(nm); if (!nd) return null; if (!opened.has(nm)) opened.set(nm, await openSerialized(B, nd)); return opened.get(nm); };
+    const resNode = (path) => { const b = path.split('/').pop().toLowerCase(); return B.nodes.find(n => n.path.toLowerCase() === b); };
+    const pts = []; const seen = new Set(); let n = 0; const tris = []; const CELL = 4, grid = new Map();
+    const visit = async (trPid, depth) => {
+      if (seen.has(trPid) || depth > 12) return; seen.add(trPid);
+      const tr = await S.read(trPid); const G = await S.read(tr.m_GameObject.m_PathID);
+      if (!G.m_IsActive) return;
+      for (const c of G.m_Component.Array) {
+        const cp = c.component; if (cp.m_FileID !== 0 || !S.objs.has(cp.m_PathID) || S.objs.get(cp.m_PathID).cid !== 33) continue;
+        const mf = await S.read(cp.m_PathID); const SS = await fileOf(mf.m_Mesh.m_FileID); if (!SS || !SS.objs.has(mf.m_Mesh.m_PathID)) continue;
+        try {
+          const m = await SS.read(mf.m_Mesh.m_PathID); let st = null;
+          if (m.m_StreamData && m.m_StreamData.path) { const rn = resNode(m.m_StreamData.path); if (rn) st = await B.readU(rn.off + m.m_StreamData.offset, m.m_StreamData.size); }
+          const g = decodeMesh(m, st); if (!g) continue; const M = await worldMatrix(S, trPid);
+          const step = Math.max(1, Math.floor(g.P.length / 3 / 3000)) * 3;
+          for (let i = 0; i < g.P.length; i += step) { const r = xf(M, { x: g.P[i], y: g.P[i + 1], z: g.P[i + 2] }); pts.push(r.x, r.z); }
+          // upward-facing triangles (seat steps, floors, roofs) in a 4 m grid, for putting people on the seats
+          const W = new Float32Array(g.P.length); for (let i = 0; i < g.P.length; i += 3) { const r = xf(M, { x: g.P[i], y: g.P[i + 1], z: g.P[i + 2] }); W[i] = r.x; W[i + 1] = r.y; W[i + 2] = r.z; }
+          for (let t = 0; t + 2 < g.I.length; t += 3) {
+            const a = g.I[t] * 3, b = g.I[t + 1] * 3, c = g.I[t + 2] * 3;
+            const ux = W[b] - W[a], uy = W[b + 1] - W[a + 1], uz = W[b + 2] - W[a + 2], vx = W[c] - W[a], vy = W[c + 1] - W[a + 1], vz = W[c + 2] - W[a + 2];
+            const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx, nl = Math.hypot(nx, ny, nz); if (nl < 1e-6 || ny / nl < 0.7) continue; // Unity front face: cross(b-a, c-a) points out of it
+            const k = tris.length / 9; tris.push(W[a], W[a + 1], W[a + 2], W[b], W[b + 1], W[b + 2], W[c], W[c + 1], W[c + 2]);
+            const x0 = Math.floor(Math.min(W[a], W[b], W[c]) / CELL), x1 = Math.floor(Math.max(W[a], W[b], W[c]) / CELL), z0 = Math.floor(Math.min(W[a + 2], W[b + 2], W[c + 2]) / CELL), z1 = Math.floor(Math.max(W[a + 2], W[b + 2], W[c + 2]) / CELL);
+            if ((x1 - x0 + 1) * (z1 - z0 + 1) > 400) continue;
+            for (let gx = x0; gx <= x1; gx++) for (let gz = z0; gz <= z1; gz++) { const key = gx * 100003 + gz; let l = grid.get(key); if (!l) grid.set(key, l = []); l.push(k); }
+          }
+          n++;
+        } catch (e) { }
+      }
+      for (const ch of tr.m_Children.Array) if (ch.m_FileID === 0 && S.objs.has(ch.m_PathID)) await visit(ch.m_PathID, depth + 1);
+    };
+    for (const o of S.list) {
+      if (o.cid !== 1) continue; const G = await S.read(o.pid); if (!STAND_RX.test(G.m_Name) || STAND_SKIP.test(G.m_Name)) continue;
+      const [G2, tp] = await transformOf(S, o.pid); if (!tp || !(await activeInHierarchy(S, G2, tp))) continue;
+      await visit(tp, 0);
+    }
+    T._stands = { P: new Float32Array(pts), busy: false, tris: new Float32Array(tris), grid, CELL };
+    log('grandstands: ' + n + ' piece(s) shown in magenta');
+  } catch (e) { T._stands = { P: new Float32Array(0), busy: false }; log('grandstands not shown: ' + e.message); }
+  draw();
+}
+function drawStands(d) {
+  if (!T || !$('vStands') || !$('vStands').checked) return;
+  if (!T._stands) { loadStands(); return; }
+  const P = T._stands.P; if (!P.length) return;
+  const r = Math.max(1.5, Math.min(4, view.s * 0.6)) * d;
+  ctx.fillStyle = 'rgba(255,0,255,0.55)'; ctx.beginPath();
+  for (let i = 0; i < P.length; i += 2) { const [x, y] = W2S(P[i], P[i + 1]); if (x < -5 || y < -5 || x > cv.width + 5 || y > cv.height + 5) continue; ctx.rect(x - r / 2, y - r / 2, r, r); }
+  ctx.fill();
 }
 function drawCrowd(d) {
   if (!T || !T.crowd || !$('vCrowd').checked) return;
@@ -4861,11 +4985,240 @@ function crowdDirty() {
   }
   return out;
 }
-$('vCrowd').onchange = () => draw();
+$('vCrowd').onchange = () => draw(); $('vStands').onchange = () => draw();
 $('crowdFixB').onclick = () => crowdFix();
+// ---------- add a crowd picture to a track that has no crowd (new objects: picture + material in the shared file, crowd object in the scene) ----------
+// The new crowd object is a normal flat crowd (a mesh whose material's picture is named crowd_...), so Add / edit people and Fix crowd work on it
+// after the saved file is opened again. The picture's grid (columns x rows) is kept in its name: crowd_<name>_<cols>x<rows>.
+function ddsRead(buf) {
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  if (dv.getUint32(0, true) !== 0x20534444) throw new Error('Not a .dds file');
+  const h = dv.getUint32(12, true), w = dv.getUint32(16, true), mips = Math.max(1, dv.getUint32(28, true));
+  const cc = String.fromCharCode(buf[84], buf[85], buf[86], buf[87]);
+  const fmt = cc === 'DXT5' ? 12 : cc === 'DXT1' ? 10 : 0, bs = fmt === 12 ? 16 : 8;
+  if (!fmt) throw new Error('Only DXT1 / DXT5 .dds pictures can be used (this one is ' + cc.replace(/\0/g, '') + ')');
+  if (w % 4 || h % 4) throw new Error('Picture size must be a multiple of 4');
+  let size = 0, mw = w, mh = h, n = 0;
+  for (; n < mips && mw >= 4 && mh >= 4; n++) { size += Math.max(1, mw / 4) * Math.max(1, mh / 4) * bs; mw >>= 1; mh >>= 1; }
+  if (128 + size > buf.length) throw new Error('The .dds file is shorter than its header says');
+  return { w, h, fmt, mips: n, data: buf.slice(128, 128 + size) };
+}
+// a serialized file with objects appended (all existing bytes stay where they are): pieces for assembleNodes
+function nodeWithAdds(S, adds) {
+  const base = S.node.off + S.doff, dlen = S.node.size - S.doff;
+  const chunks = []; let pos = dlen;
+  const tab = new Uint8Array(20 * adds.length), tv = new DataView(tab.buffer);
+  adds.forEach((a, i) => {
+    const pad = (8 - pos % 8) % 8; if (pad) { chunks.push(new Uint8Array(pad)); pos += pad; }
+    tv.setBigInt64(i * 20, BigInt(a.pid), true); tv.setUint32(i * 20 + 8, pos, true); tv.setUint32(i * 20 + 12, a.bytes.length, true); tv.setInt32(i * 20 + 16, a.ti, true);
+    chunks.push(a.bytes); pos += a.bytes.length;
+  });
+  const metaEnd = 20 + S.msz, newMsz = S.msz + tab.length, hdrEnd = 20 + newMsz, newDoff = hdrEnd + ((16 - hdrEnd % 16) % 16);
+  const head = new Uint8Array(newDoff);
+  head.set(S.meta.subarray(0, S.tabEnd), 0); head.set(tab, S.tabEnd); head.set(S.meta.subarray(S.tabEnd, metaEnd), S.tabEnd + tab.length);
+  new DataView(head.buffer).setInt32(S.tabCount, S.list.length + adds.length, true);
+  const hv = new DataView(head.buffer); hv.setUint32(0, newMsz); hv.setUint32(4, newDoff + pos); hv.setUint32(12, newDoff);
+  return { pieces: [head, { u0: base, u1: base + dlen }, ...chunks], size: newDoff + pos };
+}
+function emptyField(v, k) { if (!v || !(k in v)) return; const x = v[k]; if (x instanceof Uint8Array) v[k] = new Uint8Array(0); else if (x && Array.isArray(x.Array)) x.Array = []; else if (x && x.Array instanceof Uint8Array) x.Array = new Uint8Array(0); }
+async function buildAddCrowd(T, dds, name, cols, rows) {
+  const { B, scene } = T;
+  if (!scene.data) await scene.loadAll();
+  // the shared file of the scene (pictures, materials)
+  let S1 = null, fid = 0;
+  for (let i = 0; i < scene.externals.length; i++) {
+    const nm = (scene.externals[i] || '').split('/').pop().toLowerCase(); const nd = B.nodes.find(n => n.path.toLowerCase() === nm);
+    if (nd) { const S = await openSerialized(B, nd); if (S.list.some(o => o.cid === 21) && S.list.some(o => o.cid === 28)) { S1 = S; fid = i + 1; break; } }
+  }
+  if (!S1) throw new Error('The track has no shared file with pictures and materials');
+  const clean = (v) => { delete v.__size; return v; };
+  const same = async (S, pid, v) => sameBytes(writeTyped(S.types[S.objs.get(pid).ti].nodes, v), await S.bytes(pid));
+  // --- templates in the scene: an active object with just Transform + MeshFilter + MeshRenderer (1 material), and a mesh of the scene with position, normal and uv
+  let tpl = null;
+  for (const o of scene.list) {
+    if (o.cid !== 1) continue;
+    const G = clean(await scene.read(o.pid)); if (!G.m_IsActive || G.m_Component.Array.length !== 3) continue;
+    const ids = {}; for (const c of G.m_Component.Array) { const cp = c.component; if (cp.m_FileID === 0 && scene.objs.has(cp.m_PathID)) ids[scene.objs.get(cp.m_PathID).cid] = cp.m_PathID; }
+    if (!ids[4] || !ids[33] || !ids[23]) continue;
+    const R = clean(await scene.read(ids[23])); if (!R.m_Materials || R.m_Materials.Array.length !== 1) continue;
+    const MF = clean(await scene.read(ids[33])); const Tr = clean(await scene.read(ids[4]));
+    if (!(await same(scene, o.pid, G)) || !(await same(scene, ids[4], Tr)) || !(await same(scene, ids[33], MF)) || !(await same(scene, ids[23], R))) continue;
+    tpl = { G, Tr, MF, R, ti: { G: o.ti, Tr: scene.objs.get(ids[4]).ti, MF: scene.objs.get(ids[33]).ti, R: scene.objs.get(ids[23]).ti } };
+    break;
+  }
+  if (tpl) for (const o of scene.list) {
+    if (o.cid !== 43) continue;
+    const M = clean(await scene.read(o.pid)); const ch = M.m_VertexData.m_Channels.Array;
+    if (!ch[0] || !ch[0].dimension || !ch[1] || !ch[1].dimension || !ch[3] || !ch[3].dimension || ch[0].format !== 0) continue;
+    if (M.m_BindPose && M.m_BindPose.Array && M.m_BindPose.Array.length) continue;
+    if (!(await same(scene, o.pid, M))) continue;
+    tpl.M = M; tpl.ti.M = o.ti; break;
+  }
+  if (tpl && !tpl.M) tpl = null;
+  if (!tpl) throw new Error('No object in this track to copy the crowd object from');
+  // --- templates in the shared file: a picture (DXT5 if there is one) and a see-through (cutout) material
+  let texT = null, matT = null, matScore = -1;
+  { let tried = 0; // pictures whose pixels are in the .resource file are small here: those are quick to read
+    for (const o of S1.list) {
+      if (o.cid !== 28 || o.size > 8192 || tried > 300) continue; tried++;
+      const v = clean(await S1.read(o.pid)); if (!(await same(S1, o.pid, v))) continue;
+      if (!texT || (texT.v.m_TextureFormat !== dds.fmt && v.m_TextureFormat === dds.fmt)) texT = { v, ti: o.ti };
+      if (texT.v.m_TextureFormat === dds.fmt) break;
+    }
+    if (!texT) for (const o of S1.list) { if (o.cid !== 28) continue; const v = clean(await S1.read(o.pid)); if (await same(S1, o.pid, v)) { texT = { v, ti: o.ti }; break; } }
+  }
+  const nameOf = async (S, pid) => { const b = await S.bytes(pid); const n = new DataView(b.buffer, b.byteOffset).getInt32(0, true); return n > 0 && n < 400 ? new TextDecoder().decode(b.subarray(4, 4 + n)) : ''; };
+  for (const o of S1.list) {
+    if (o.cid !== 21) continue;
+    const v = clean(await S1.read(o.pid)); const P = v.m_SavedProperties; if (!P) continue;
+    const key = (kv) => typeof kv.first === 'string' ? kv.first : (kv.first && kv.first.name);
+    if (!P.m_TexEnvs.Array.some(kv => key(kv) === '_MainTex')) continue;
+    const cut = P.m_Floats.Array.some(kv => key(kv) === '_Cutoff'); const kw = String(v.m_ShaderKeywords || '');
+    let s = (cut ? 4 : 0) + (/ALPHATEST|CUTOUT/i.test(kw) ? 4 : 0) + (/GrandstandCrowd|HiLODCrowd|FlatCrowd/i.test(v.m_Name) ? 20 : /crowd|people|spectat/i.test(v.m_Name) ? 6 : /fence|tree|leaf|foliage|grass|bush/i.test(v.m_Name) ? 2 : 0) - (/^crowd_.*_\d+x\d+$/.test(v.m_Name) ? 30 : 0);
+    if (!cut && !/ALPHATEST|CUTOUT/i.test(kw)) continue;
+    if (s > matScore && await same(S1, o.pid, v)) { matScore = s; matT = { v, ti: o.ti, key }; }
+  }
+  if (!texT) throw new Error('No picture in this track to copy');
+  if (!matT) throw new Error('No see-through (cutout) material in this track to copy for the crowd');
+  // --- new ids
+  let n1 = Math.max(...S1.objs.keys()) + 1, n0 = Math.max(...scene.objs.keys()) + 1;
+  const texPid = n1++, matPid = n1++;
+  const goPid = n0++, trPid = n0++, mfPid = n0++, rPid = n0++, mPid = n0++;
+  const nm = 'crowd_' + name.replace(/[^A-Za-z0-9_-]/g, '_') + '_' + cols + 'x' + rows;
+  // picture
+  const tex = structuredClone(texT.v);
+  Object.assign(tex, { m_Name: nm, m_Width: dds.w, m_Height: dds.h, m_CompleteImageSize: dds.data.length, m_TextureFormat: dds.fmt, m_IsReadable: 0, m_ImageCount: 1, m_TextureDimension: 2, m_LightmapFormat: 0 });
+  if ('m_ColorSpace' in tex) tex.m_ColorSpace = 1; // a colour picture (sRGB): linear would show the people pale
+  if ('m_MipCount' in tex) tex.m_MipCount = dds.mips; if ('m_MipMap' in tex) tex.m_MipMap = dds.mips > 1 ? 1 : 0;
+  if ('m_StreamingMipmaps' in tex) tex.m_StreamingMipmaps = 0;
+  if (tex.m_TextureSettings) Object.assign(tex.m_TextureSettings, { m_FilterMode: 1, m_Aniso: 1, m_MipBias: 0 });
+  tex['image data'] = dds.data;
+  if (tex.m_StreamData) tex.m_StreamData = { offset: 0, size: 0, path: '' };
+  // material
+  const mat = crowdMaterial(matT.v, matT.key, nm, texPid);
+  // crowd object in the scene
+  const G = structuredClone(tpl.G); G.m_Name = 'NH5_Crowd_' + name; G.m_IsActive = 1;
+  G.m_Component.Array = [trPid, mfPid, rPid].map(p => ({ component: { m_FileID: 0, m_PathID: p } }));
+  const Tr = structuredClone(tpl.Tr); Object.assign(Tr, { m_GameObject: { m_FileID: 0, m_PathID: goPid }, m_LocalRotation: { x: 0, y: 0, z: 0, w: 1 }, m_LocalPosition: { x: 0, y: 0, z: 0 }, m_LocalScale: { x: 1, y: 1, z: 1 }, m_Father: { m_FileID: 0, m_PathID: 0 } }); Tr.m_Children.Array = [];
+  const MF = structuredClone(tpl.MF); MF.m_GameObject = { m_FileID: 0, m_PathID: goPid }; MF.m_Mesh = { m_FileID: 0, m_PathID: mPid };
+  const R = structuredClone(tpl.R); R.m_GameObject = { m_FileID: 0, m_PathID: goPid }; R.m_Enabled = 1; R.m_Materials.Array = [{ m_FileID: fid, m_PathID: matPid }];
+  if (R.m_StaticBatchInfo) R.m_StaticBatchInfo = { firstSubMesh: 0, subMeshCount: 0 }; if ('m_SubsetIndices' in R) emptyField(R, 'm_SubsetIndices');
+  if (R.m_StaticBatchRoot) R.m_StaticBatchRoot = { m_FileID: 0, m_PathID: 0 };
+  if ('m_LightmapIndex' in R) R.m_LightmapIndex = 65535; if ('m_LightmapIndexDynamic' in R) R.m_LightmapIndexDynamic = 65535;
+  if (R.m_LightmapTilingOffset) R.m_LightmapTilingOffset = { x: 1, y: 1, z: 0, w: 0 };
+  if ('m_CastShadows' in R) R.m_CastShadows = 0; if (R.m_ProbeAnchor) R.m_ProbeAnchor = { m_FileID: 0, m_PathID: 0 };
+  if (R.m_LightProbeVolumeOverride) R.m_LightProbeVolumeOverride = { m_FileID: 0, m_PathID: 0 };
+  // mesh: one person far under the track (hidden), the people are added with Add / edit people
+  const M = structuredClone(tpl.M); M.m_Name = 'NH5_Crowd_' + name;
+  for (const k of ['m_BindPose', 'm_BoneNameHashes', 'm_BakedConvexCollisionMesh', 'm_BakedTriangleCollisionMesh']) emptyField(M, k);
+  if (M.m_Shapes) for (const k of ['vertices', 'shapes', 'channels', 'fullWeights']) emptyField(M.m_Shapes, k);
+  if ('m_RootBoneNameHash' in M) M.m_RootBoneNameHash = 0; if ('m_MeshCompression' in M) M.m_MeshCompression = 0;
+  if (M.m_CompressedMesh) { const cm = M.m_CompressedMesh; for (const k of Object.keys(cm)) { const f = cm[k]; if (f && typeof f === 'object' && 'm_NumItems' in f) { f.m_NumItems = 0; emptyField(f, 'm_Data'); } } }
+  if (!M.m_SubMeshes.Array.length) { // an emptied mesh: take the layout of one sub-mesh from a mesh that has one
+    let sm = null;
+    for (const S of [scene, S1]) { for (const o of S.list) { if (o.cid !== 43 || o.size > 65536) continue; const v = await S.read(o.pid); if (v.m_SubMeshes.Array.length) { sm = structuredClone(v.m_SubMeshes.Array[0]); break; } } if (sm) break; }
+    if (!sm) throw new Error('No mesh in this track to copy a sub-mesh from');
+    M.m_SubMeshes.Array.push(sm);
+  }
+  const tx = { w: dds.w, h: dds.h, cols, rows };
+  const c = { m: M, tex: tx, Mi: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] };
+  const flipWas = $('crowdFlip').checked; $('crowdFlip').checked = false;
+  try { meshEncodeAll(M, crowdQuads(c, [{ x: 0, y: -1000, z: 0, fx: 0, fz: 1, h: 1.2, row: 0, col: 0 }])); } finally { $('crowdFlip').checked = flipWas; }
+  // bytes
+  const w0 = (ti, v) => writeTyped(scene.types[ti].nodes, v), w1 = (ti, v) => writeTyped(S1.types[ti].nodes, v);
+  const adds1 = [{ pid: texPid, ti: texT.ti, bytes: w1(texT.ti, tex) }, { pid: matPid, ti: matT.ti, bytes: w1(matT.ti, mat) }];
+  const adds0 = [{ pid: goPid, ti: tpl.ti.G, bytes: w0(tpl.ti.G, G) }, { pid: trPid, ti: tpl.ti.Tr, bytes: w0(tpl.ti.Tr, Tr) }, { pid: mfPid, ti: tpl.ti.MF, bytes: w0(tpl.ti.MF, MF) },
+                 { pid: rPid, ti: tpl.ti.R, bytes: w0(tpl.ti.R, R) }, { pid: mPid, ti: tpl.ti.M, bytes: w0(tpl.ti.M, M) }];
+  // read back what was written (a wrong field would show here, not in the game)
+  for (const [S, a] of [[S1, adds1], [scene, adds0]]) for (const x of a) { const back = readTyped(S.types[x.ti].nodes, x.bytes); if (!sameBytes(writeTyped(S.types[x.ti].nodes, back), x.bytes)) throw new Error('Object ' + x.pid + ' did not read back the same'); }
+  const nodes = new Map([[S1.node, nodeWithAdds(S1, adds1)], [scene.node, nodeWithAdds(scene, adds0)]]);
+  const A = await assembleNodes(T, nodes);
+  A.crowdInfo = { tex: nm, matFrom: matT.v.m_Name, objFrom: tpl.G.m_Name };
+  return A;
+}
+// the crowd material: a copy of the template with only the people picture; no shine, no normal / gloss / emission maps
+function crowdMaterial(tv, key, nm, texPid) {
+  const mat = structuredClone(tv); mat.m_Name = nm;
+  for (const kv of mat.m_SavedProperties.m_TexEnvs.Array) {
+    if (key(kv) === '_MainTex') kv.second = Object.assign(kv.second, { m_Texture: { m_FileID: 0, m_PathID: texPid }, m_Scale: { x: 1, y: 1 }, m_Offset: { x: 0, y: 0 } });
+    else kv.second.m_Texture = { m_FileID: 0, m_PathID: 0 };
+  }
+  const F = { _Cutoff: 0.5, _Glossiness: 0.1, _GlossMapScale: 0, _Metallic: 0, _SpecularHighlights: 0, _GlossyReflections: 0, _BumpScale: 1, _OcclusionStrength: 1, _Mode: 1, _Decal: 0, _Emission: 0 };
+  for (const kv of mat.m_SavedProperties.m_Floats.Array) { const k = key(kv); if (k in F) kv.second = F[k]; }
+  for (const kv of mat.m_SavedProperties.m_Colors.Array) { const k = key(kv); if (k === '_Color') kv.second = { r: 1, g: 1, b: 1, a: 1 }; else if (k === '_SpecColor') kv.second = { r: 0.05, g: 0.05, b: 0.05, a: 1 }; else if (k === '_EmissionColor') kv.second = { r: 0, g: 0, b: 0, a: 1 }; }
+  if (typeof mat.m_ShaderKeywords === 'string') mat.m_ShaderKeywords = mat.m_ShaderKeywords.split(/\s+/).filter(k => k && !/NORMALMAP|BUMP|GLOSSMAP|EMISSION|DECAL|DETAIL|PARALLAX/i.test(k)).concat(/_ALPHATEST_ON/.test(mat.m_ShaderKeywords) ? [] : ['_ALPHATEST_ON']).join(' ');
+  if ('m_LightmapFlags' in mat) mat.m_LightmapFlags = 4;
+  return mat;
+}
+// fix crowd pictures added by an older editor: picture as a colour picture (sRGB), material copied from the track's own crowd material
+async function buildFixCrowdLook(T) {
+  const { B, scene } = T; const S1s = [];
+  for (const nd of B.nodes) { if (/\.res[Ss]$|\.resource$/.test(nd.path) || nd === scene.node) continue; try { const S = await openSerialized(B, nd); if (S.list.some(o => o.cid === 21)) S1s.push(S); } catch (e) { } }
+  const nameOf = async (S, pid) => { const b = await B.readU(S.node.off + S.doff + S.objs.get(pid).start, 300); const n = new DataView(b.buffer, b.byteOffset).getInt32(0, true); return n > 0 && n < 200 ? new TextDecoder().decode(b.subarray(4, 4 + n)) : ''; };
+  const key = (kv) => typeof kv.first === 'string' ? kv.first : (kv.first && kv.first.name);
+  const nodes = new Map(); let nTex = 0, nMat = 0, from = '';
+  for (const S of S1s) {
+    let best = null, bs = -1; const ours = [], texs = new Map();
+    for (const o of S.list) {
+      if (o.cid !== 21 && o.cid !== 28) continue; const nm = await nameOf(S, o.pid);
+      if (/^crowd_.*_\d+x\d+$/.test(nm)) { if (o.cid === 28) texs.set(o.pid, nm); else ours.push(o); continue; }
+      if (o.cid !== 21) continue; const v = await S.read(o.pid); delete v.__size; const P = v.m_SavedProperties; if (!P || !P.m_TexEnvs.Array.some(kv => key(kv) === '_MainTex')) continue;
+      const kw = String(v.m_ShaderKeywords || ''), cut = P.m_Floats.Array.some(kv => key(kv) === '_Cutoff'); if (!cut && !/ALPHATEST|CUTOUT/i.test(kw)) continue;
+      const sc = (/GrandstandCrowd|HiLODCrowd|FlatCrowd/i.test(v.m_Name) ? 20 : /crowd|people|spectat/i.test(v.m_Name) ? 6 : /fence|tree|leaf|foliage|grass|bush/i.test(v.m_Name) ? 2 : 0) + (/ALPHATEST/.test(kw) ? 4 : 0);
+      if (sc > bs) { bs = sc; best = v; }
+    }
+    if (!ours.length && !texs.size) continue;
+    const repl = new Map();
+    for (const [pid, nm] of texs) { const v = await S.read(pid); delete v.__size; if (v.m_ColorSpace !== 1) { v.m_ColorSpace = 1; repl.set(pid, writeTyped(S.types[S.objs.get(pid).ti].nodes, v)); nTex++; } }
+    for (const o of ours) {
+      const v = await S.read(o.pid); delete v.__size; const tp = v.m_SavedProperties.m_TexEnvs.Array.find(kv => key(kv) === '_MainTex'); if (!tp) continue;
+      const tmpl = best || v; from = best ? best.m_Name : v.m_Name;
+      const m = crowdMaterial(tmpl, key, v.m_Name, tp.second.m_Texture.m_PathID);
+      repl.set(o.pid, writeTyped(S.types[o.ti].nodes, m)); nMat++;
+    }
+    if (repl.size) nodes.set(S.node, rebuildPieces(S, repl));
+  }
+  if (!nodes.size) return null;
+  const A = await assembleNodes(T, nodes); A.fixInfo = { nTex, nMat, from }; return A;
+}
+async function crowdFixLook() {
+  if (!T) return;
+  if (dirty && !confirm('There are unsaved changes. Fixing the crowd colours saves only that fix, so save your other changes first.\n\nFix anyway (your other changes are lost)?')) return;
+  try {
+    log('Fixing the crowd pictures\' colours…');
+    const A = await buildFixCrowdLook(T); if (!A) { alert('Nothing to fix: the crowd pictures are already right.'); return; }
+    log('Crowd colours: ' + A.fixInfo.nTex + ' picture(s) set to colour (sRGB), ' + A.fixInfo.nMat + ' material(s) now copied from ' + A.fixInfo.from + '.');
+    const r = await writeTrack(A); if (r === 'cancel') return;
+    dirty = false; status();
+    if (r && r.getFile) { log('Opening the saved file…'); await openFile(await r.getFile()); } else alert('The new file was downloaded. Open it here again.');
+  } catch (err) { console.error(err); log('FIX CROWD ERROR: ' + err.message); alert('Fixing the crowd colours failed:\n' + err.message); }
+}
+async function crowdAddPicture() {
+  if (!T) return;
+  if (dirty && !confirm('There are unsaved changes. Adding a crowd picture saves only the new crowd, so save your other changes first.\n\nAdd the crowd picture anyway (your other changes are lost)?')) return;
+  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.dds';
+  const f = await new Promise(res => { inp.onchange = () => res(inp.files[0] || null); inp.click(); }); if (!f) return;
+  let dds; try { dds = ddsRead(new Uint8Array(await f.arrayBuffer())); } catch (e) { alert(e.message); return; }
+  const base = f.name.replace(/\.dds$/i, '');
+  if (T.crowd && T.crowd.meshes.some(c => c.tex.name.toLowerCase().startsWith(('crowd_' + base.replace(/[^A-Za-z0-9_-]/g, '_') + '_').toLowerCase()))) { alert('This track already has the crowd picture ' + f.name + '.'); return; }
+  const guess = /people_sit/i.test(base) ? '7x3' : /people_stand/i.test(base) ? '11x2' : '';
+  const ans = prompt(f.name + ' (' + dds.w + ' x ' + dds.h + ')\n\nHow many people across x how many rows of people are in this picture?\n(people_sit.dds from Assetto Corsa: 7x3, people_stand.dds: 11x2 - see the track\'s data\\camera_facing.ini, TEXTURE_COLUMNS x TEXTURE_ROWS)', guess);
+  if (!ans) return; const mm = /^\s*(\d+)\s*[x×*, ]\s*(\d+)\s*$/i.exec(ans); if (!mm) { alert('Type it as columns x rows, e.g. 7x3'); return; }
+  const cols = +mm[1], rows = +mm[2]; if (!(cols >= 1 && cols <= 256 && rows >= 1 && rows <= 128)) { alert('That grid does not look right.'); return; }
+  try {
+    log('Adding crowd picture ' + f.name + ' (' + cols + ' x ' + rows + ')…');
+    const A = await buildAddCrowd(T, dds, base, cols, rows);
+    log('Crowd picture ' + A.crowdInfo.tex + ' added (material copied from ' + A.crowdInfo.matFrom + ', object from ' + A.crowdInfo.objFrom + ').');
+    const r = await writeTrack(A); if (r === 'cancel') return;
+    dirty = false; status();
+    if (r && r.getFile) { log('Opening the saved file…'); await openFile(await r.getFile()); log('Now use Add / edit people to place the crowd, then save the track.'); }
+    else alert('The new file was downloaded. Open it here again, then use Add / edit people.');
+  } catch (err) { console.error(err); log('ADD CROWD ERROR: ' + err.message); alert('Adding the crowd picture failed:\n' + err.message); }
+}
+$('crowdPicB').onclick = () => crowdAddPicture(); $('crowdLookB').onclick = () => crowdFixLook();
 $('crowdAddB').onclick = () => { crowdMode = !crowdMode; crowdPath = []; crowdHover = null; crowdPanel(); draw(); status(); };
 $('crowdUndoB').onclick = () => crowdUndoLast();
-$('crowdClearB').onclick = () => crowdRemoveAdded();
+$('crowdClearB').onclick = () => crowdRemoveAdded(); $('crowdFillB').onclick = () => crowdFillStands();
 $('crowdFlip').onchange = () => { if (T && T.crowd) crowdTouched(); };
 
 $('vTrig').onchange = () => draw();

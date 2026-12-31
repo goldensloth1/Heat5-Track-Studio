@@ -48,6 +48,13 @@ def font(sz):
     return ImageFont.load_default()
 
 
+def fit_line(name):
+    """slot.txt's menu_fit for a name too long for the button of the picked track in the track list (the plugin measures it in the game and makes
+    it smaller there): about 320 units fit, "North Wilkesboro 2023" is 370."""
+    w = sum(5 if c in "il.,'|I" else 7 if c in " jtfr-()" else 21 if c in "mwMW" else 18.5 if c.isupper() or c.isdigit() else 17 for c in name)
+    return ["menu_fit = 1"] if 1.25 * w > 305 else []
+
+
 def logo(path, top, bottom):
     W, H = 1024, 256
     im = Image.new("RGBA", (W, H), (0, 0, 0, 0))
@@ -158,6 +165,7 @@ def build(pr, did, gp, out_dir, version, log=print):
              "attendance_min = 20000", "attendance_max = 45000", f"version = {version}",
              f"source_game = {'NASCAR Racing 2003' if src.get('kind') == 'nr2003' else 'Assetto Corsa' if src.get('kind') == 'ac' else 'NASCAR 21: Ignition' if src.get('kind') == 'n21' else src.get('kind', '')}",
              "made_with = Heat 5 Track Studio"]
+    lines += fit_line(name)
     if (pr.d.get("settings") or {}).get("h5_multilevel"):
         lines.append("multilevel = 1")
     try:

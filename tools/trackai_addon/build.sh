@@ -19,5 +19,5 @@ CSC=/c/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe
   "-r:$M/mscorlib.dll" -resource:H5TrackStudio.TrackAI.Core.dll,core Starter.cs
 rm H5TrackStudio.TrackAI.Core.dll
 # fixed mtime: every track mod carries a byte-identical file with the same time, so H5 Core never reports a clash
-touch -d "2026-12-26 23:00:00" "$OUT/H5TrackStudio.TrackAI.dll"
+touch -d "2026-12-30 20:00:00" "$OUT/H5TrackStudio.TrackAI.dll"
 echo "built $OUT/H5TrackStudio.TrackAI.dll"

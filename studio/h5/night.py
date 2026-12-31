@@ -59,7 +59,7 @@ def second(ui_dir, d, length_mi, log=print):
     p = os.path.join(dst, "slot.txt")
     out, tid, name, loc = [], "", "", ""
     for l in open(p, encoding="utf-8").read().splitlines():
-        m = re.match(r"(id|name|full_name|location|event\.\w+|hours|skies|night_lights)\s*=\s*(.*)", l)
+        m = re.match(r"(id|name|full_name|location|event\.\w+|hours|skies|night_lights|menu_fit)\s*=\s*(.*)", l)
         if not m:
             if not l.startswith(("# practice, qual", "# night race")):
                 out.append(l)
@@ -69,13 +69,13 @@ def second(ui_dir, d, length_mi, log=print):
             v = tid = v + SUFFIX
         elif k == "location":
             loc = v
-        elif k in ("hours", "skies", "night_lights"):
+        elif k in ("hours", "skies", "night_lights", "menu_fit"):
             continue
         else:
             v = f"{v} (lights)" if v.lower().rstrip(" )").endswith("night") else f"{v} {SUFFIX}"
             name = v if k == "name" else name
         out.append(f"{k} = {v}")
-    out += slot_lines(True)
+    out += ui.fit_line(name) + slot_lines(True)
     open(p, "w", encoding="utf-8").write("\n".join(out) + "\n")
     SER.write_series_txt(dst, d, tid, length_mi)
     if not (((d.get("settings") or {}).get("logos") or {}).get("track") or {}).get("image"):

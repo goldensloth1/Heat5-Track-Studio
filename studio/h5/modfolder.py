@@ -25,7 +25,7 @@ from ..core import fsutil
 
 TRACKS_REL = ("NASCARHeat5_Data", "StreamingAssets", "PC", "AssetBundles", "Tracks")
 PLUGIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "plugin", "H5TrackStudio.TrackAI.dll")
-PLUGIN_DATE = (2026, 12, 26, 23, 0, 0)      # as in tools/trackai_addon/build.sh: unpacking the studio can give the file today's date
+PLUGIN_DATE = (2026, 12, 30, 20, 0, 0)      # as in tools/trackai_addon/build.sh: unpacking the studio can give the file today's date
 PLUGIN_REL = ("H5TrackLoader", "plugins", "H5TrackStudio.TrackAI.dll")
 MARK = "Heat 5 Track Studio"
 MARKS = (MARK, "Heat 5 Track Studio 2")      # folders built before the 2026-12-21 rename still count as the studio's own
@@ -71,7 +71,7 @@ def check(sab, ui_dir):
 def needs_plugin(kv):
     """slot.txt lines only our plugin can apply. Field size is H5 Core's own setting (max_cars): no code.
     Most tracks ship no dll."""
-    return [k for k in kv if k.startswith("ai.") or k in ("laps.scale", "laptime.scale", "night_lights", "dirt_track", "two_level", "ground_top", "line_search", "pit_mirror", "pit_box_off", "setup.gear_scale")]
+    return [k for k in kv if k.startswith("ai.") or k in ("laps.scale", "laptime.scale", "night_lights", "dirt_track", "two_level", "ground_top", "line_search", "pit_mirror", "pit_box_off", "menu_fit", "setup.gear_scale")]
 
 
 def core_reads_settings(game):
@@ -214,7 +214,7 @@ UNINSTALL    delete its folder from <NASCAR Heat 5>\\Mods.
 Notes
 - Converted from {srcname} ({os.path.basename(src.get('path', '') or '')}) with Heat 5 Track Studio, built inside Heat 5's
   {base_name} track (its physics, AI and race settings). The track art belongs to its original authors: personal use only.
-- {('What H5 Core has no setting for (gearing for your car and the AI, passing, AI grip, laps on a tank, floodlights at night, stock cars on dirt) is applied by H5TrackLoader\\plugins\\H5TrackStudio.TrackAI.dll for this track only; '
+- {('What H5 Core has no setting for (gearing for your car and the AI, passing, AI grip, laps on a tank, floodlights at night, stock cars on dirt, a long name in the track list) is applied by H5TrackLoader\\plugins\\H5TrackStudio.TrackAI.dll for this track only; '
     'it leaves other tracks alone.') if ai_lines else 'No plugin dll: everything is a plain file or an H5 Core setting.'}
 """
     ztmp = zp + ".tmp"

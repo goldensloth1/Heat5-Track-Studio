@@ -13,12 +13,30 @@
 
   // ---- the track file: read piece by piece out of the zip
   function trackFile(info) {
+    const load = async (a, b) => {
+      const r = await fetch(`/api/lineedit/data?zip=${encodeURIComponent(NAME)}&start=${a}&end=${b}&stamp=${info.stamp}`);
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'the track file could not be read');
+      return r.arrayBuffer();
+    };
+    // a saved track lies there unpacked, and the page reads it object by object (12 000 small reads): those come out of 4 MB pieces
+    const PIECE = 4 << 20, kept = new Map();
+    const piece = (k) => {
+      let p = kept.get(k);
+      if (p) kept.delete(k); else { p = load(k * PIECE, Math.min(info.size, (k + 1) * PIECE)); p.catch(() => kept.delete(k)); }
+      kept.set(k, p);
+      if (kept.size > 24) kept.delete(kept.keys().next().value);
+      return p;
+    };
     const slice = (a, b) => ({
       arrayBuffer: async () => {
+        b = Math.min(b, info.size);
         if (b <= a) return new ArrayBuffer(0);
-        const r = await fetch(`/api/lineedit/data?zip=${encodeURIComponent(NAME)}&start=${a}&end=${b}&stamp=${info.stamp}`);
-        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'the track file could not be read');
-        return r.arrayBuffer();
+        const k = Math.floor(a / PIECE);
+        if (b - a > PIECE / 8) return load(a, b);
+        if (b <= (k + 1) * PIECE) return (await piece(k)).slice(a - k * PIECE, b - k * PIECE);
+        const [p, q] = await Promise.all([piece(k), piece(k + 1)]), out = new Uint8Array(b - a), head = (k + 1) * PIECE - a;
+        out.set(new Uint8Array(p, a - k * PIECE)); out.set(new Uint8Array(q, 0, b - a - head), head);
+        return out.buffer;
       },
     });
     return { name: info.file, size: info.size, slice };
@@ -106,6 +124,19 @@
       if (onlyWalls) window.confirm = (m) => (/^Nothing has changed/.test(m) ? true : ask.call(window, m));
       try { await own.call(b); } finally { window.confirm = ask; busy = false; }
       if (wrote || INFO.stamp !== stampWas) await reopened();
+    };
+  }
+  // a crowd picture and its colours go into the track at once, and the page opens the saved track itself
+  for (const id of ['crowdPicB', 'crowdLookB']) {
+    const b = $(id), own = b.onclick;
+    b.onclick = async () => {
+      if (busy || !T) return;
+      busy = true;
+      const v = { ...view }, stampWas = INFO.stamp;
+      try { await own.call(b); } finally { busy = false; }
+      if (INFO.stamp === stampWas && !wrote) return;
+      BW.walls = INFO.walls.map((w) => w.w.slice()); savedWalls = wallKey(); bwInfo();
+      view.cx = v.cx; view.cz = v.cz; view.s = v.s; header(); draw();
     };
   }
   $('saveB').textContent = 'Save into the track';

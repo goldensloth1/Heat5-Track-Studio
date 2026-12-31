@@ -134,6 +134,8 @@ button { border-radius: var(--r2); border-color: var(--line2); background: var(-
 button.primary { background: linear-gradient(180deg, #ffbe3d, var(--amb)); color: #1d1500; border-color: var(--amb-d); font-weight: 650; }
 button.primary:hover { background: linear-gradient(180deg, #ffc757, #ffb52e); }
 button.ghost { background: transparent; border-color: transparent; color: var(--mu); }
+.verbox { display: flex; flex-direction: column; align-items: flex-end; margin: -4px 0; }
+.verbox button { padding: 1px 6px; line-height: 1.3; } #mk-shortcut { font-size: 11px; text-decoration: underline; }
 button.ghost:hover { color: var(--tx); background: #ffffff0d; }
 button.big { width: 100%; padding: 11px; font-size: 15px; margin-top: 12px; border-radius: var(--r); }
 button.danger { color: #ffb4b4; border-color: #5e2729; }

@@ -556,6 +556,26 @@ def job_line_save(rfile, length):
     return run_job(f"Save {name[:-4]}", work)
 
 
+def desktop_shortcut():
+    """"Heat 5 Track Studio" on the user's desktop (also one kept in OneDrive), to this studio's exe. One there already is set to this studio."""
+    import subprocess
+    exe = next((p for p in (os.path.join(paths.STUDIO_ROOT, "Heat 5 Track Studio" + e) for e in (".exe", ".bat")) if os.path.isfile(p)), None)
+    if os.name != "nt" or not exe:
+        raise ProjectError("Heat 5 Track Studio.exe is not in the studio's folder: there is nothing to make a shortcut to")
+    ps = ("$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; $p=Join-Path ([Environment]::GetFolderPath('Desktop')) 'Heat 5 Track Studio.lnk'; "
+          "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($p); $s.TargetPath=$env:H5TS_EXE; $s.WorkingDirectory=$env:H5TS_ROOT; "
+          "if (Test-Path -LiteralPath $env:H5TS_ICON) { $s.IconLocation=$env:H5TS_ICON }; $s.Description='Heat 5 Track Studio'; $s.Save(); $p")
+    env = dict(os.environ, H5TS_EXE=exe, H5TS_ROOT=paths.STUDIO_ROOT, H5TS_ICON=os.path.join(paths.STUDIO_ROOT, "setup", "icon.ico"))
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps], capture_output=True, env=env, timeout=30, creationflags=0x08000000)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise ProjectError(f"Windows did not make the shortcut: {e}") from None
+    p = r.stdout.decode("utf-8", "replace").strip()
+    if r.returncode or not os.path.isfile(p):
+        raise ProjectError("Windows did not make the shortcut. Right-click Heat 5 Track Studio.exe instead: Send to > Desktop.")
+    return p
+
+
 def reveal(path):
     """Show a built mod / zip (or a project file) in Explorer: only inside the projects or the finished-tracks folder."""
     p = os.path.abspath(path or "")
@@ -1024,6 +1044,8 @@ class Handler(BaseHTTPRequestHandler):
             from . import whatsnew as WN
             WN.mark()
             return self._send(200, {"ok": True})
+        if a == ["shortcut"]:
+            return self._send(200, {"path": desktop_shortcut()})
         if a == ["lap_logger"]:
             from .h5 import testdrive as TD
             return self._send(200, {"zip": TD.logger_zip()})

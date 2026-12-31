@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.25
+
+- **New in the Track Line Editor: crowds in the grandstands.** From Primetime's newest Track Line Editor. The grandstands show in magenta on the map, and
+  people you add sit on the seats. **Fill all grandstands** fills every stand with one click. **Add crowd picture** gives a track without a crowd its own
+  crowd picture (.dds), and **Fix crowd colours** is for crowd pictures that look pale in the game. Adding a crowd picture makes the track's zip a lot bigger.
+- **More grandstands are found**, on many NR2003 tracks too. Tracks you built before need to be built again for that.
+- **Fixed: long track names hung out of their box** on Heat 5's track select screen. A name that is too long is now made just small enough to fit. Build a
+  track with a long name again to get it.
+- **New: Add desktop shortcut**, under the version number on the home page.
+
 ## 1.0.24
 
 - **Fixed: some tracks would not build because of their pit lane.** When the pit lane left the track, looped through the paddock and hooked back on itself,

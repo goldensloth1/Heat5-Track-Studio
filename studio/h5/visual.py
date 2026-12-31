@@ -215,8 +215,18 @@ def build(pr, out_dir, log=print):
         log("  not enough memory to make several pictures at once: going on one at a time (slower)")
 
 
+STAND = re.compile(r"grand|g_?stand|bleacher|tribun|(?<![a-z])stands?(?![a-z])", re.I)
+NO_STAND = re.compile(r"flag|cam|light|lamp|sign|crowd|people|ppl|spectat|fence|rail|tree|concession|shadow|pitstand", re.I)
+EDITOR_STAND = re.compile(r"grand|stand(?!ard)|tribun|bleach|seating", re.I)
+
+
+def is_stand(o):
+    n = f"{o.get('name') or ''} {o.get('group') or ''}"
+    return bool(STAND.search(n)) and not NO_STAND.search(n)
+
+
 def _build(pr, out_dir, tw, log):
-    t0 = time.time()
+    t0, stands = time.time(), {}
     d = pr.d
     meta = json.load(open(os.path.join(out_dir, "collision.json")))
     y_off = meta["y_off"]
@@ -516,6 +526,8 @@ def _build(pr, out_dir, tw, log):
                 u_, inv = np.unique(Tc.ravel(), return_inverse=True)
                 groups.setdefault(zk, []).append((P[u_], N[u_], U[u_], inv.reshape(-1, 3), o.get("cast_shadows", True)))
             continue
+        n_ = stands.setdefault(mk, [0, 0])
+        n_[0], n_[1] = n_[0] + len(T), n_[1] + (len(T) if is_stand(o) else 0)
         row = o.get("physics") == "WALL" and trees_on and wall_row(P, T)
         (rows if row else groups).setdefault(mk, []).append((P, N, U, T, o.get("cast_shadows", True)))
     if trees_on:
@@ -554,7 +566,10 @@ def _build(pr, out_dir, tw, log):
                         n0 = len(P)
                         P, N, U = np.vstack([P, P]), np.vstack([N, -N]), np.vstack([U, U])
                         T = np.vstack([T, T[:, [0, 2, 1]] + n0])
-                    meshes.append(dict(name=f"{re.sub(r'[^A-Za-z0-9_]', '_', key.split('::')[-1])[:40]}_{len(meshes)}", mat=key,
+                    nm = re.sub(r'[^A-Za-z0-9_]', '_', key.split('::')[-1])[:40]
+                    if 2 * stands.get(key, (0, 0))[1] > stands.get(key, (1, 0))[0] and not EDITOR_STAND.search(nm):
+                        nm = f"grandstand_{nm}"[:40]                    # the Track Line Editor finds grandstands by the object's name
+                    meshes.append(dict(name=f"{nm}_{len(meshes)}", mat=key,
                                        pos=P.astype(np.float32), nrm=N.astype(np.float32), tan=tangents_w(P, N, U, T).astype(np.float32),
                                        uv=U.astype(np.float32), uv1=np.c_[P[:, 0], P[:, 2]].astype(np.float32), tri=T.astype(np.int64),
                                        shadows=any(c[4] for c in chunk)))
