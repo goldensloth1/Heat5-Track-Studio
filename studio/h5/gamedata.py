@@ -1588,6 +1588,9 @@ def _build(pr, did, out_dir, log, gentle, hairpins=True, step=STEP, pit_apart=Fa
             tb[i:i + 5] = (b - a) / 5.0 if a is not None and b is not None else 0.0
         inside_left = np.einsum("ij,ij->", np.roll(T, -20, 0) - T, Lv) > 0
         tb = gaussian_filter1d(tb if inside_left else -tb, 10, mode="wrap")
+        turn_ = 1 if inside_left else -1
+        in_ = pace_.racing_inside(R, Lv, turn_, el, er, lambda q, y: hgt(g_full, q, y))
+        el, er = (np.minimum(el, in_), er) if turn_ > 0 else (el, np.minimum(er, in_))
         off = pace_.oval_arc(R, Lv, el, er)
         A_ = R + Lv * off[:, None]
         was, now = (pace_.lap_time(Q, pace_.oval_lap(Q, tb)) for Q in (R, A_))

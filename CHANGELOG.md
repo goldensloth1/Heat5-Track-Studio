@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.26
+
+- **Fixed: "Teach the AI these laps" did nothing but show an error**, on every track since 1.0.8. Laps you already recorded are still there: press the
+  button again and build the track again.
+- **Fixed: teaching the AI on a track that came without a racing line** also stopped with an error.
+- **Fixed: the AI's driving line ran down on the flat apron in the corners of some ovals**, like North Wilkesboro and Hickory. The line now stays on the
+  banking. Build those tracks again to get it.
+
 ## 1.0.25
 
 - **New in the Track Line Editor: crowds in the grandstands.** From Primetime's newest Track Line Editor. The grandstands show in magenta on the map, and

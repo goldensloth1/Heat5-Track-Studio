@@ -226,7 +226,7 @@ def teach(pr, files, log=print):
     M[:, [0, 2]] = gaussian_filter1d(M[:, [0, 2]], 3.0, axis=0, mode="wrap")
     M[:, 3] = gaussian_filter1d(M[:, 3], 2.0, mode="wrap")
     old = pr.track.get("line") or {}
-    oldP = to_h5(np.asarray(old.get("points") or [], np.float64), y_off)
+    oldP = to_h5(np.asarray(old.get("points") or [], np.float64).reshape(-1, 3), y_off)
     step = float(np.median(np.linalg.norm(np.diff(oldP, axis=0), axis=1))) if len(oldP) > 10 else 3.0
     N = _resample(M, step)
     if len(oldP) > 10:
@@ -257,7 +257,7 @@ def teach(pr, files, log=print):
             _, jj = cKDTree(oldP[:, [0, 2]]).query(N[:, [0, 2]])
             new[k] = [old[k][i] for i in jj]
     taught = dict(laps=[u["file"] for u in use], best=best["time"], at=time.strftime("%Y-%m-%d %H:%M"),
-                  surface="dirt" if DIRT.is_dirt(pr.d) else "asphalt")
+                  surface="dirt" if DIRT.is_dirt({"info": pr.track.get("info") or {}, "settings": pr.settings}) else "asphalt")
     ch = [{"doc": "track", "path": ["line"], "new": new},
           {"doc": "settings", "path": ["cup_lap_target"], "new": round(best["time"], 2)},
           {"doc": "settings", "path": ["taught_laps"], "new": taught}]

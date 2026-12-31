@@ -100,6 +100,35 @@ def oval_lap(P, bank=None, prm=OVAL):
     return np.array(v)
 
 
+BREAK = 0.09             # the banking ends where the surface drops this much less per metre than under the line (5 degrees)
+LOWER = 1.5              # m lower than the recorded laps ever went
+
+
+def racing_inside(R, Lv, inside, lefts, rights, height, reach=24):
+    """How far the arc may go to the inside of the line, per station: not off the banking onto the apron, which many tracks give the same
+    surface as the road, and no nearer to the inside than the recorded laps ever went by the outer edge (aa_North_Wilkesboro: the arc ran a
+    whole corner 6 m down on the infield's paving, 11 m from the recorded line). inside = +1 where that is on the left."""
+    from scipy.ndimage import median_filter, minimum_filter1d
+    n = len(R)
+    most = np.where(inside > 0, lefts, rights).astype(float)
+    for i in range(0, n, 5):
+        h = [height(R[i] + Lv[i] * inside * o, R[i][1] + 1.5) for o in range(-3, reach + 1)]
+        if any(x is None for x in h[:5]):
+            continue
+        bank = (h[0] - h[4]) / 4.0                                   # the drop per metre towards the inside, under the line
+        end = reach
+        for o in range(0, reach - 1):                                # over 2 m each, from the line on
+            a, b = h[o + 3], h[o + 5]
+            if a is None or b is None or bank - (a - b) / 2.0 > BREAK:
+                end = o
+                break
+        most[i:i + 5] = np.minimum(most[i:i + 5], end + 2.0)         # oval_arc keeps its 2 m from this edge
+    out = np.where(inside > 0, rights, lefts)                        # to the outer edge
+    low = float(np.percentile(median_filter(out, 31, mode="wrap"), 98)) + LOWER
+    most = np.minimum(most, np.maximum(low - out, 0.0) + 2.0)
+    return minimum_filter1d(median_filter(most, 15, mode="wrap"), 11, mode="wrap")
+
+
 def oval_arc(R, Lv, lefts, rights, room=2.0, step=8):
     """Offset (m, + = left) that makes a closed oval line one steady arc per corner: the smoothest line that keeps `room` from both edges.
     Some recorded AC lines dive in, open up and pinch again (aa_darlington: 88 m radius where Heat 5's own line holds 155)."""
@@ -118,7 +147,7 @@ def oval_arc(R, Lv, lefts, rights, room=2.0, step=8):
     return np.interp(np.arange(n), np.r_[idx, n], np.r_[(x := lsq_linear(A, b, (lo, hi)).x), x[:1]])
 
 
-ARC_GAIN = 0.08          # Heat 5's, NR2003's and most AC ovals gain 0 - 4 % (left alone), a line that pinches in the corners 16 %
+ARC_GAIN = 0.055         # Heat 5's, NR2003's and most AC ovals gain 0 - 4 % (left alone), a line that pinches in the corners 6 - 16 %
 
 
 def lap_time(P, v):
